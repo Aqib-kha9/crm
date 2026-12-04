@@ -27,6 +27,7 @@ const bulkAssignSchema = z.object({
   onlyUnassignedInPool: z.boolean().default(false),
   employeeIds: z.array(z.string()).default([]),
   maxLeads: z.number().int().positive().optional(),
+  sortOrder: z.enum(["oldest", "newest", "random"]).default("oldest"),
   allocations: z
     .array(
       z.object({
@@ -175,11 +176,28 @@ export async function POST(req: NextRequest) {
       fetchLimit = totalRequested;
     }
 
-    const poolDocs = await Candidate.find(queryFilter)
-      .select("_id assignedTo status")
-      .sort({ createdAt: 1, _id: 1 })
-      .limit(fetchLimit)
-      .lean();
+    const poolQuery = Candidate.find(queryFilter).select("_id assignedTo status");
+    if (body.sortOrder === "newest") {
+      poolQuery.sort({ createdAt: -1, _id: -1 });
+    } else if (body.sortOrder === "oldest") {
+      poolQuery.sort({ createdAt: 1, _id: 1 });
+    }
+    if (body.sortOrder !== "random") {
+      poolQuery.limit(fetchLimit);
+    }
+
+    let poolDocs = await poolQuery.lean();
+    if (body.sortOrder === "random" && poolDocs.length > 1) {
+      for (let i = poolDocs.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = poolDocs[i];
+        poolDocs[i] = poolDocs[j];
+        poolDocs[j] = tmp;
+      }
+      if (poolDocs.length > fetchLimit) {
+        poolDocs = poolDocs.slice(0, fetchLimit);
+      }
+    }
 
     if (poolDocs.length === 0) {
       return fail(

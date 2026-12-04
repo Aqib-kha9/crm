@@ -209,7 +209,15 @@ export default function CandidatesPage() {
     "unassigned" | "round_robin" | "specific_employee"
   >("unassigned");
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
-  const [parsedRows, setParsedRows] = useState<Record<string, unknown>[]>([]);
+  const [excelColumns, setExcelColumns] = useState<
+    Array<{ index: number; label: string }>
+  >([]);
+  const [excelDataRows, setExcelDataRows] = useState<
+    Array<{ rowNumber: number; cells: string[] }>
+  >([]);
+  const [nameColIdx, setNameColIdx] = useState<number>(0);
+  const [phoneColIdx, setPhoneColIdx] = useState<number>(1);
+  const [cityColIdx, setCityColIdx] = useState<number>(2);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadingBulk, setUploadingBulk] = useState(false);
   const [bulkResult, setBulkResult] = useState<{
@@ -433,6 +441,23 @@ export default function CandidatesPage() {
     }
   };
 
+  const mappedRows = useMemo(() => {
+    return excelDataRows.map((row) => ({
+      rowNumber: row.rowNumber,
+      name: (row.cells[nameColIdx] || "").trim(),
+      phone: (row.cells[phoneColIdx] || "").trim(),
+      city: cityColIdx >= 0 ? (row.cells[cityColIdx] || "").trim() : "",
+      source: "Excel Upload",
+    }));
+  }, [excelDataRows, nameColIdx, phoneColIdx, cityColIdx]);
+
+  const validMappedCount = useMemo(() => {
+    return mappedRows.filter((r) => {
+      const digits = r.phone.replace(/\D/g, "");
+      return r.name.length > 0 && digits.length >= 10;
+    }).length;
+  }, [mappedRows]);
+
   const handleExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -445,64 +470,166 @@ export default function CandidatesPage() {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: "array" });
       const firstSheet = wb.Sheets[wb.SheetNames[0]];
-      const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-        firstSheet,
-        { defval: "" }
-      );
-      const normalized = rawJson.map((r, idx) => {
-        const lowerMap: Record<string, unknown> = {};
-        Object.entries(r).forEach(([k, v]) => {
-          lowerMap[k.trim().toLowerCase()] = v;
-        });
-        return {
-          rowNumber: idx + 2,
-          name:
-            lowerMap.name ||
-            lowerMap["full name"] ||
-            lowerMap["candidate name"] ||
-            lowerMap["customer name"] ||
-            lowerMap.candidate ||
-            "",
-          phone:
-            lowerMap.number ||
-            lowerMap.phone ||
-            lowerMap.mobile ||
-            lowerMap["mobile number"] ||
-            lowerMap["mobile no"] ||
-            lowerMap["phone number"] ||
-            lowerMap["phone no"] ||
-            lowerMap.contact ||
-            lowerMap["contact no"] ||
-            lowerMap["contact number"] ||
-            lowerMap.whatsapp ||
-            "",
-          alternatePhone: lowerMap.alternatephone || lowerMap["alt phone"] || "",
-          email: lowerMap.email || "",
-          city:
-            lowerMap.location ||
-            lowerMap.city ||
-            lowerMap.address ||
-            lowerMap.area ||
-            lowerMap.place ||
-            "",
-          state: lowerMap.state || "",
-          source: lowerMap.source || "Excel Upload",
-          productType:
-            lowerMap.producttype ||
-            lowerMap.product ||
-            lowerMap.loan ||
-            lowerMap["loan type"] ||
-            "",
-          requestedAmount:
-            lowerMap.requestedamount ||
-            lowerMap["loan amount"] ||
-            lowerMap.amount ||
-            0,
-          status: lowerMap.status || "New",
-          notes: lowerMap.notes || lowerMap.remarks || "",
-        };
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
+        header: 1,
+        raw: false,
+        defval: "",
       });
-      setParsedRows(normalized);
+
+      const nonEmptyRows: Array<{ origRowNum: number; cells: string[] }> = [];
+      matrix.forEach((rawRow, idx) => {
+        const cells = (rawRow || []).map((c) => String(c ?? "").trim());
+        const nonEmptyCount = cells.filter((c) => c.length > 0).length;
+        if (nonEmptyCount > 0) {
+          nonEmptyRows.push({ origRowNum: idx + 1, cells });
+        }
+      });
+
+      if (nonEmptyRows.length === 0) {
+        setBulkError("Uploaded file appears to be empty.");
+        setExcelColumns([]);
+        setExcelDataRows([]);
+        return;
+      }
+
+      // Find the header row (first row with >=2 non-empty cells that isn't a pure data row with 10-digit phone)
+      let headerPos = 0;
+      for (let i = 0; i < Math.min(5, nonEmptyRows.length); i++) {
+        if (nonEmptyRows[i].cells.filter((c) => c.length > 0).length >= 2) {
+          headerPos = i;
+          break;
+        }
+      }
+
+      const firstCandidateRow = nonEmptyRows[headerPos].cells;
+      const looksLikePhoneInHeader = firstCandidateRow.some((cell) => {
+        const d = cell.replace(/\D/g, "");
+        return d.length >= 10 && d.length <= 13;
+      });
+
+      const maxCols = Math.max(...nonEmptyRows.map((r) => r.cells.length));
+      const dataStart = looksLikePhoneInHeader ? headerPos : headerPos + 1;
+      const cols = Array.from({ length: maxCols }, (_, idx) => ({
+        index: idx,
+        label: looksLikePhoneInHeader
+          ? `Column ${idx + 1}`
+          : firstCandidateRow[idx] || `Column ${idx + 1}`,
+      }));
+
+      const dataRows = nonEmptyRows.slice(dataStart).map((r) => ({
+        rowNumber: r.origRowNum,
+        cells: r.cells,
+      }));
+
+      // Smart column auto-detection (header name + content fallback)
+      const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+      let detectedName = -1;
+      let detectedPhone = -1;
+      let detectedCity = -1;
+
+      if (!looksLikePhoneInHeader) {
+        cols.forEach((c) => {
+          const k = norm(c.label);
+          if (
+            detectedName === -1 &&
+            [
+              "name",
+              "fullname",
+              "candidatename",
+              "customername",
+              "clientname",
+              "leadname",
+              "candidate",
+              "customer",
+              "client",
+              "applicant",
+              "applicantname",
+              "partyname",
+              "fname",
+              "person",
+            ].includes(k)
+          ) {
+            detectedName = c.index;
+          }
+          if (
+            detectedPhone === -1 &&
+            [
+              "number",
+              "phone",
+              "mobile",
+              "mobilenumber",
+              "mobileno",
+              "phonenumber",
+              "phoneno",
+              "contact",
+              "contactno",
+              "contactnumber",
+              "mob",
+              "ph",
+              "phno",
+              "tel",
+              "cell",
+              "whatsapp",
+              "whatsappno",
+            ].includes(k)
+          ) {
+            detectedPhone = c.index;
+          }
+          if (
+            detectedCity === -1 &&
+            [
+              "location",
+              "city",
+              "address",
+              "area",
+              "place",
+              "state",
+              "town",
+              "district",
+              "region",
+              "zone",
+              "branch",
+            ].includes(k)
+          ) {
+            detectedCity = c.index;
+          }
+        });
+      }
+
+      // Content fallback: detect phone column by scanning first 20 rows for 10-digit numbers
+      if (detectedPhone === -1 && dataRows.length > 0) {
+        const sample = dataRows.slice(0, 20);
+        let bestScore = 0;
+        for (let ci = 0; ci < maxCols; ci++) {
+          const score = sample.filter((r) => {
+            const d = (r.cells[ci] || "").replace(/\D/g, "");
+            return d.length >= 10 && d.length <= 13;
+          }).length;
+          if (score > bestScore) {
+            bestScore = score;
+            detectedPhone = ci;
+          }
+        }
+      }
+      if (detectedName === -1) {
+        detectedName =
+          cols.find((c) => c.index !== detectedPhone && c.index !== detectedCity)
+            ?.index ?? 0;
+      }
+      if (detectedPhone === -1) {
+        detectedPhone = cols.length > 1 ? 1 : 0;
+      }
+      if (detectedCity === -1) {
+        detectedCity =
+          cols.find((c) => c.index !== detectedName && c.index !== detectedPhone)
+            ?.index ?? -1;
+      }
+
+      setExcelColumns(cols);
+      setExcelDataRows(dataRows);
+      setNameColIdx(detectedName);
+      setPhoneColIdx(detectedPhone);
+      setCityColIdx(detectedCity);
       setBulkResult(null);
       setUploadProgress(0);
     } catch (err) {
@@ -513,8 +640,14 @@ export default function CandidatesPage() {
   };
 
   const runChunkedUpload = async () => {
-    if (!parsedRows.length) return;
+    if (!mappedRows.length) return;
     setBulkError("");
+    if (validMappedCount === 0) {
+      setBulkError(
+        "No valid rows found with the current Name/Number column mapping. Please adjust the column dropdowns above."
+      );
+      return;
+    }
     if (allocationMode !== "unassigned" && selectedEmpIds.length === 0) {
       setBulkError("Please select at least one employee for lead allocation.");
       return;
@@ -523,7 +656,7 @@ export default function CandidatesPage() {
     setUploadProgress(0);
     setBulkResult(null);
 
-    const CHUNK_SIZE = 1000;
+    const CHUNK_SIZE = 500;
     let batchId: string | undefined;
     let latestTotals = {
       totalRows: 0,
@@ -533,9 +666,9 @@ export default function CandidatesPage() {
     };
 
     try {
-      for (let i = 0; i < parsedRows.length; i += CHUNK_SIZE) {
-        const chunk = parsedRows.slice(i, i + CHUNK_SIZE);
-        const isFinalChunk = i + CHUNK_SIZE >= parsedRows.length;
+      for (let i = 0; i < mappedRows.length; i += CHUNK_SIZE) {
+        const chunk = mappedRows.slice(i, i + CHUNK_SIZE);
+        const isFinalChunk = i + CHUNK_SIZE >= mappedRows.length;
         const res = await api.post<{
           batchId: string;
           batchTotals: Omit<typeof latestTotals, "batchId">;
@@ -552,7 +685,7 @@ export default function CandidatesPage() {
         batchId = res.batchId;
         latestTotals = res.batchTotals;
         setUploadProgress(
-          Math.min(100, Math.round(((i + chunk.length) / parsedRows.length) * 100))
+          Math.min(100, Math.round(((i + chunk.length) / mappedRows.length) * 100))
         );
       }
       setBulkResult({
@@ -566,6 +699,13 @@ export default function CandidatesPage() {
     } finally {
       setUploadingBulk(false);
     }
+  };
+
+  const cleanupFailedBatches = async () => {
+    if (!confirm("Remove all empty/failed batches (with 0 leads)?")) return;
+    await api.delete("/api/candidates/batches");
+    loadBatches();
+    loadCandidates();
   };
 
   const deleteBatch = async (id: string) => {
@@ -886,11 +1026,13 @@ export default function CandidatesPage() {
                   className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
                 >
                   <option value="">All Excel Batches</option>
-                  {batchOptions.map((b) => (
-                    <option key={b._id} value={b._id}>
-                      {b.batchName} ({b.insertedCount.toLocaleString()})
-                    </option>
-                  ))}
+                  {batchOptions
+                    .filter((b) => b.insertedCount > 0 || b._id === batchFilter)
+                    .map((b) => (
+                      <option key={b._id} value={b._id}>
+                        {b.batchName} ({b.insertedCount.toLocaleString()})
+                      </option>
+                    ))}
                 </select>
               )}
 
@@ -963,6 +1105,82 @@ export default function CandidatesPage() {
           </SurfaceCard>
 
           <SurfaceCard className="overflow-hidden">
+            {hasAnyFilter && (
+              <div className="px-5 py-2.5 bg-slate-50/90 border-b border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-slate-500">Active Filters:</span>
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchInput("");
+                        setSearch("");
+                      }}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Search: {search} ×
+                    </button>
+                  )}
+                  {statusFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter("")}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Status: {statusFilter} ×
+                    </button>
+                  )}
+                  {assignedFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setAssignedFilter("")}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Owner:{" "}
+                      {assignedFilter === "unassigned"
+                        ? "Unassigned"
+                        : assignedFilter === "assigned"
+                          ? "Assigned"
+                          : employees.find((e) => e._id === assignedFilter)?.name ||
+                            "Employee"}{" "}
+                      ×
+                    </button>
+                  )}
+                  {batchFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setBatchFilter("")}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Batch:{" "}
+                      {batchOptions.find((b) => b._id === batchFilter)?.batchName ||
+                        "Selected"}{" "}
+                      ×
+                    </button>
+                  )}
+                  {(monthFilter || dateFilter) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMonthFilter("");
+                        setDateFilter("");
+                      }}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Date: {dateFilter || monthFilter} ×
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="text-xs font-bold text-[#4C5CE5] hover:underline cursor-pointer"
+                >
+                  Clear All Filters
+                </button>
+              </div>
+            )}
+
             {isAdmin && selectedCandidateIds.length > 0 && (
               <div className="px-5 py-2.5 bg-[#EEF2FF] border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-bold text-[#4C5CE5]">
@@ -1034,19 +1252,35 @@ export default function CandidatesPage() {
                   ) : candidates.length === 0 ? (
                     <tr>
                       <td colSpan={isAdmin ? 8 : 7}>
-                        <EmptyState
-                          icon={Users}
-                          title="No candidates found"
-                          description="Add a new candidate or import Name, Number & Location leads via Excel/CSV bulk upload."
-                          action={
-                            <button
-                              onClick={openCreateModal}
-                              className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              + Add Candidate
-                            </button>
-                          }
-                        />
+                        {hasAnyFilter && poolStats.totalLeads > 0 ? (
+                          <EmptyState
+                            icon={Users}
+                            title={`No leads match your active filters (${poolStats.totalLeads.toLocaleString()} leads in CRM)`}
+                            description="Clear the active Employee, Batch, or Status filter above to view your leads."
+                            action={
+                              <button
+                                onClick={resetAllFilters}
+                                className="px-4 py-2 rounded-full bg-[#4C5CE5] text-white text-xs font-bold cursor-pointer"
+                              >
+                                Reset Filters & Show All {poolStats.totalLeads.toLocaleString()} Leads
+                              </button>
+                            }
+                          />
+                        ) : (
+                          <EmptyState
+                            icon={Users}
+                            title="No candidates found"
+                            description="Add a new candidate or import Name, Number & Location leads via Excel/CSV bulk upload."
+                            action={
+                              <button
+                                onClick={openCreateModal}
+                                className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                + Add Candidate
+                              </button>
+                            }
+                          />
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -1287,6 +1521,20 @@ export default function CandidatesPage() {
         </>
       ) : (
         <SurfaceCard className="overflow-x-auto">
+          {batches.some((b) => b.insertedCount === 0 || b.status === "failed") && (
+            <div className="px-5 py-3 bg-amber-50/70 border-b border-amber-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-amber-900">
+                Some upload batches have 0 inserted leads (empty or duplicate files).
+              </span>
+              <button
+                type="button"
+                onClick={cleanupFailedBatches}
+                className="px-3.5 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+              >
+                Clean Empty / Failed Batches
+              </button>
+            </div>
+          )}
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
               <tr>
@@ -1680,7 +1928,7 @@ export default function CandidatesPage() {
               {bulkFileName || "Click to choose .xlsx, .xls or .csv file"}
             </span>
             <span className="text-xs text-slate-500 mt-0.5">
-              1,000-row chunked import • Instant duplicate number check
+              500-row chunked import • Works with any Excel header layout
             </span>
             <input
               type="file"
@@ -1690,11 +1938,82 @@ export default function CandidatesPage() {
             />
           </label>
 
-          {parsedRows.length > 0 && (
+          {excelColumns.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-800">
+                  Map Your Excel Columns (Auto-Detected)
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full font-bold ${
+                    validMappedCount > 0
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-rose-100 text-rose-700"
+                  }`}
+                >
+                  Valid: {validMappedCount.toLocaleString()} /{" "}
+                  {mappedRows.length.toLocaleString()} rows
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Name Column *
+                  </label>
+                  <select
+                    value={nameColIdx}
+                    onChange={(e) => setNameColIdx(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                  >
+                    {excelColumns.map((col) => (
+                      <option key={col.index} value={col.index}>
+                        {col.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Number / Phone Column *
+                  </label>
+                  <select
+                    value={phoneColIdx}
+                    onChange={(e) => setPhoneColIdx(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                  >
+                    {excelColumns.map((col) => (
+                      <option key={col.index} value={col.index}>
+                        {col.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Location / City Column
+                  </label>
+                  <select
+                    value={cityColIdx}
+                    onChange={(e) => setCityColIdx(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                  >
+                    <option value={-1}>-- None / Skip --</option>
+                    {excelColumns.map((col) => (
+                      <option key={col.index} value={col.index}>
+                        {col.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mappedRows.length > 0 && (
             <div className="rounded-2xl border border-slate-200 overflow-hidden">
               <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-slate-800">
-                  Preview ({parsedRows.length.toLocaleString()} rows parsed)
+                  Live Preview ({mappedRows.length.toLocaleString()} rows)
                 </span>
                 <span className="text-slate-500">Showing first 5 rows</span>
               </div>
@@ -1708,19 +2027,19 @@ export default function CandidatesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {parsedRows.slice(0, 5).map((r, i) => (
+                  {mappedRows.slice(0, 5).map((r, i) => (
                     <tr key={i}>
                       <td className="py-1.5 px-3 text-slate-400">
-                        {String(r.rowNumber || i + 2)}
+                        {r.rowNumber}
                       </td>
                       <td className="py-1.5 px-3 font-semibold text-slate-800">
-                        {String(r.name || "—")}
+                        {r.name || "—"}
                       </td>
                       <td className="py-1.5 px-3 font-mono text-slate-700">
-                        {String(r.phone || "—")}
+                        {r.phone || "—"}
                       </td>
                       <td className="py-1.5 px-3 text-slate-600">
-                        {String(r.city || "—")}
+                        {r.city || "—"}
                       </td>
                     </tr>
                   ))}
@@ -1876,11 +2195,13 @@ export default function CandidatesPage() {
             </button>
             <button
               type="button"
-              disabled={uploadingBulk || parsedRows.length === 0}
+              disabled={uploadingBulk || mappedRows.length === 0 || validMappedCount === 0}
               onClick={runChunkedUpload}
               className="px-5 py-2 rounded-xl bg-[#4C5CE5] hover:bg-[#3e4ed6] disabled:opacity-50 text-white text-sm font-bold cursor-pointer"
             >
-              {uploadingBulk ? "Importing..." : "Start Bulk Import"}
+              {uploadingBulk
+                ? "Importing..."
+                : `Import ${validMappedCount.toLocaleString()} Valid Leads`}
             </button>
           </div>
         </div>

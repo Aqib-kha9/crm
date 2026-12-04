@@ -43,7 +43,7 @@ export interface ICandidate extends Document {
 const CandidateSchema = new Schema<ICandidate>(
   {
     name: { type: String, required: true, trim: true },
-    phone: { type: String, required: true, trim: true, index: true },
+    phone: { type: String, required: true, trim: true },
     alternatePhone: { type: String, trim: true },
     email: { type: String, trim: true, lowercase: true },
     city: { type: String, trim: true },
