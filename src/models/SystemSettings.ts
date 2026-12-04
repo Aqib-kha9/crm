@@ -24,7 +24,7 @@ export interface ISystemSettings extends Document {
 const SystemSettingsSchema = new Schema<ISystemSettings>(
   {
     key: { type: String, default: "default", unique: true },
-    companyName: { type: String, default: "CRM & Calling Operations" },
+    companyName: { type: String, default: "Fycle Groww Pvt Ltd" },
     officeLocation: {
       name: { type: String, default: "Head Office" },
       address: { type: String, default: "Configure Office Address" },

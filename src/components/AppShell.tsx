@@ -18,7 +18,6 @@ import {
   LogOut,
   Menu,
   X,
-  Headset,
   ChevronDown,
   KeyRound,
 } from "lucide-react";
@@ -113,10 +112,14 @@ export function AppShell({
           {/* Brand Logo */}
           <Link
             href="/dashboard"
-            title={settings?.companyName || "CRM Calling Pro"}
-            className="w-12 h-12 rounded-2xl bg-white shadow-[0_2px_14px_rgba(20,27,45,0.05)] flex items-center justify-center text-[#4C5CE5] hover:scale-105 transition"
+            title={settings?.companyName || "Fycle Groww Pvt Ltd"}
+            className="w-12 h-12 rounded-2xl bg-white shadow-[0_2px_14px_rgba(20,27,45,0.05)] overflow-hidden border border-slate-200/60 flex items-center justify-center hover:scale-105 transition"
           >
-            <Headset className="w-6 h-6" />
+            <img
+              src="/company-icon.png"
+              alt={settings?.companyName || "Fycle Groww Pvt Ltd"}
+              className="w-full h-full object-cover"
+            />
           </Link>
 
           {/* Main Floating Vertical Pill Navigation */}
@@ -178,11 +181,15 @@ export function AppShell({
             <div>
               <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-100">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-[#4C5CE5] text-white flex items-center justify-center">
-                    <Headset className="w-5 h-5" />
+                  <div className="w-9 h-9 rounded-xl overflow-hidden border border-slate-200/70 shrink-0">
+                    <img
+                      src="/company-icon.png"
+                      alt={settings?.companyName || "Fycle Groww Pvt Ltd"}
+                      className="w-full h-full object-cover"
+                    />
                   </div>
                   <span className="font-bold text-slate-900 text-sm">
-                    {settings?.companyName || "CRM Calling Pro"}
+                    {settings?.companyName || "Fycle Groww Pvt Ltd"}
                   </span>
                 </div>
                 <button
@@ -256,7 +263,17 @@ export function AppShell({
             >
               <Menu className="w-5 h-5" />
             </button>
+            <div className="lg:hidden w-9 h-9 rounded-xl overflow-hidden border border-slate-200/70 shadow-2xs shrink-0">
+              <img
+                src="/company-icon.png"
+                alt={settings?.companyName || "Fycle Groww Pvt Ltd"}
+                className="w-full h-full object-cover"
+              />
+            </div>
             <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#4C5CE5]">
+                {settings?.companyName || "Fycle Groww Pvt Ltd"}
+              </p>
               <h1 className="text-xl sm:text-2xl font-bold text-[#141b2d] tracking-tight">
                 {title}
               </h1>

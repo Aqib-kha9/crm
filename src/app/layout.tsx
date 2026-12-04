@@ -3,9 +3,9 @@ import "./globals.css";
 import { AuthProvider } from "@/components/AuthProvider";
 
 export const metadata: Metadata = {
-  title: "CRM & Calling Management System",
+  title: "Fycle Groww Pvt Ltd — CRM & Calling Management System",
   description:
-    "Enterprise CRM for Candidate Calling, Lead Allocation, Swap Shift, Geofenced Attendance, File Login & Disbursements",
+    "Fycle Groww Pvt Ltd Enterprise CRM for Candidate Calling, Lead Allocation, Swap Shift, Geofenced Attendance, File Login & Disbursements",
 };
 
 export default function RootLayout({

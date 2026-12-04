@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Headset,
   Lock,
   Mail,
   Eye,
@@ -55,16 +54,20 @@ export default function LoginPage() {
       <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
         {/* Left Airy Showcase */}
         <div className="hidden lg:flex lg:col-span-6 flex-col justify-between p-8 space-y-8">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-white shadow-sm flex items-center justify-center text-[#4C5CE5]">
-              <Headset className="w-6 h-6" />
+          <div className="flex items-center gap-3.5">
+            <div className="h-16 rounded-2xl bg-white shadow-sm border border-slate-200/70 overflow-hidden shrink-0">
+              <img
+                src="/company-logo.jpg"
+                alt="Fycle Groww Pvt Ltd"
+                className="h-full w-auto object-cover"
+              />
             </div>
             <div>
               <p className="text-base font-bold text-[#141b2d]">
-                CRM Calling Pro
+                Fycle Groww Pvt Ltd
               </p>
               <p className="text-xs text-slate-500">
-                Web + Flutter Operations Suite
+                CRM & Calling Operations Suite
               </p>
             </div>
           </div>
@@ -110,11 +113,25 @@ export default function LoginPage() {
         <div className="lg:col-span-6">
           <div className="bg-white rounded-[28px] shadow-[0_8px_40px_rgba(20,27,45,0.06)] p-8 sm:p-10 max-w-md mx-auto">
             <div className="mb-7">
-              <div className="lg:hidden w-11 h-11 rounded-2xl bg-[#EEF2FF] text-[#4C5CE5] flex items-center justify-center mb-4">
-                <Headset className="w-6 h-6" />
+              <div className="lg:hidden mb-4 flex items-center gap-3">
+                <div className="h-14 rounded-2xl bg-white shadow-xs border border-slate-200/70 overflow-hidden">
+                  <img
+                    src="/company-logo.jpg"
+                    alt="Fycle Groww Pvt Ltd"
+                    className="h-full w-auto object-cover"
+                  />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-[#141b2d]">
+                    Fycle Groww Pvt Ltd
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    CRM & Calling Suite
+                  </p>
+                </div>
               </div>
               <h1 className="text-2xl font-bold text-[#141b2d] tracking-tight">
-                Sign in to CRM
+                Sign in to Fycle Groww
               </h1>
               <p className="text-xs text-slate-500 mt-1">
                 Enter your Admin or Employee credentials
