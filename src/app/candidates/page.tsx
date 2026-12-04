@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import * as XLSX from "xlsx";
 import {
@@ -15,13 +15,26 @@ import {
   FileSpreadsheet,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Download,
   Users,
   CloudUpload,
+  Shuffle,
+  Layers,
+  UserCheck,
+  UserX,
+  RotateCcw,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Modal } from "@/components/Modal";
+import {
+  BulkAssignModal,
+  type BulkEmployeeItem,
+  type BulkBatchOption,
+} from "@/components/BulkAssignModal";
+import { BulkDeleteModal } from "@/components/BulkDeleteModal";
 import { AvatarInitials, EmptyState, SurfaceCard } from "@/components/UiPrimitives";
 import { useAuth } from "@/components/AuthProvider";
 import { api, formatCurrencyINR, formatDateTime, exportToCsv } from "@/lib/client-api";
@@ -97,6 +110,20 @@ const CALL_STATUSES = [
   "Other",
 ];
 
+function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | "..."> = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(total - 1, current + 1);
+  if (left > 2) pages.push("...");
+  for (let p = left; p <= right; p++) pages.push(p);
+  if (right < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}
+
 export default function CandidatesPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
@@ -104,22 +131,47 @@ export default function CandidatesPage() {
   const [candidates, setCandidates] = useState<CandidateRow[]>([]);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [batches, setBatches] = useState<UploadBatchRow[]>([]);
+  const [batchOptions, setBatchOptions] = useState<BulkBatchOption[]>([]);
+  const [poolStats, setPoolStats] = useState({
+    totalLeads: 0,
+    unassignedCount: 0,
+    assignedCount: 0,
+  });
+  const [employeeLeadCountMap, setEmployeeLeadCountMap] = useState<
+    Record<string, number>
+  >({});
+
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"list" | "batches">("list");
 
+  // Server-side filters & pagination
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [assignedFilter, setAssignedFilter] = useState("");
+  const [batchFilter, setBatchFilter] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
   const [dateFilter, setDateFilter] = useState("");
+  const [sortBy, setSortBy] = useState("updated");
+
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [jumpPageInput, setJumpPageInput] = useState("");
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
+
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [errorBatch, setErrorBatch] = useState<UploadBatchRow | null>(null);
   const [formError, setFormError] = useState("");
   const [callError, setCallError] = useState("");
   const [bulkError, setBulkError] = useState("");
+
+  // Modals
+  const [bulkAssignOpen, setBulkAssignOpen] = useState(false);
+  const [bulkAssignBatchId, setBulkAssignBatchId] = useState<string | undefined>(
+    undefined
+  );
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<CandidateRow | null>(null);
@@ -130,7 +182,7 @@ export default function CandidatesPage() {
     email: "",
     city: "",
     state: "",
-    productType: "Personal Loan",
+    productType: "",
     requestedAmount: "0",
     status: "New",
     assignedTo: "",
@@ -146,6 +198,7 @@ export default function CandidatesPage() {
     followUpNotes: "",
   });
 
+  // Bulk Excel upload state
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkFileName, setBulkFileName] = useState("");
   const [bulkBatchName, setBulkBatchName] = useState("");
@@ -160,22 +213,35 @@ export default function CandidatesPage() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadingBulk, setUploadingBulk] = useState(false);
   const [bulkResult, setBulkResult] = useState<{
+    batchId: string;
     totalRows: number;
     insertedCount: number;
     duplicateCount: number;
     errorCount: number;
   } | null>(null);
 
+  // Debounce search query for smooth 60k+ querying
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
   const loadCandidates = useCallback(async () => {
     setLoading(true);
     try {
       const qs = new URLSearchParams({
         page: String(page),
-        limit: "25",
+        limit: String(pageSize),
+        sortBy,
+        includeStats: isAdmin ? "true" : "false",
       });
       if (search) qs.set("search", search);
       if (statusFilter) qs.set("status", statusFilter);
       if (assignedFilter) qs.set("assignedTo", assignedFilter);
+      if (batchFilter) qs.set("uploadBatchId", batchFilter);
       if (monthFilter) qs.set("monthKey", monthFilter);
       if (dateFilter) qs.set("dateKey", dateFilter);
 
@@ -183,6 +249,13 @@ export default function CandidatesPage() {
         candidates: CandidateRow[];
         pagination: { total: number; totalPages: number };
         employees: EmployeeOption[];
+        poolStats?: {
+          totalLeads: number;
+          unassignedCount: number;
+          assignedCount: number;
+        };
+        employeeLeadCounts?: Array<{ employeeId: string; count: number }>;
+        batches?: BulkBatchOption[];
       }>(`/api/candidates?${qs.toString()}`);
 
       setCandidates(res.candidates);
@@ -190,10 +263,30 @@ export default function CandidatesPage() {
       setTotalPages(res.pagination.totalPages);
       setTotalCount(res.pagination.total);
       if (res.employees?.length) setEmployees(res.employees);
+      if (res.poolStats) setPoolStats(res.poolStats);
+      if (res.batches) setBatchOptions(res.batches);
+      if (res.employeeLeadCounts) {
+        const map: Record<string, number> = {};
+        res.employeeLeadCounts.forEach((row) => {
+          map[row.employeeId] = row.count;
+        });
+        setEmployeeLeadCountMap(map);
+      }
     } finally {
       setLoading(false);
     }
-  }, [page, search, statusFilter, assignedFilter, monthFilter, dateFilter]);
+  }, [
+    page,
+    pageSize,
+    sortBy,
+    isAdmin,
+    search,
+    statusFilter,
+    assignedFilter,
+    batchFilter,
+    monthFilter,
+    dateFilter,
+  ]);
 
   const loadBatches = useCallback(async () => {
     if (!isAdmin) return;
@@ -211,6 +304,47 @@ export default function CandidatesPage() {
     if (activeTab === "batches") loadBatches();
   }, [activeTab, loadBatches]);
 
+  const employeesWithCounts: BulkEmployeeItem[] = useMemo(
+    () =>
+      employees.map((e) => ({
+        ...e,
+        leadCount: employeeLeadCountMap[e._id] || 0,
+      })),
+    [employees, employeeLeadCountMap]
+  );
+
+  const activeFilterSnapshot = useMemo(
+    () => ({
+      search: search || undefined,
+      status: statusFilter || undefined,
+      assignedTo: assignedFilter || undefined,
+      uploadBatchId: batchFilter || undefined,
+      monthKey: monthFilter || undefined,
+      dateKey: dateFilter || undefined,
+    }),
+    [search, statusFilter, assignedFilter, batchFilter, monthFilter, dateFilter]
+  );
+
+  const hasAnyFilter = Boolean(
+    search ||
+      statusFilter ||
+      assignedFilter ||
+      batchFilter ||
+      monthFilter ||
+      dateFilter
+  );
+
+  const resetAllFilters = () => {
+    setSearchInput("");
+    setSearch("");
+    setStatusFilter("");
+    setAssignedFilter("");
+    setBatchFilter("");
+    setMonthFilter("");
+    setDateFilter("");
+    setPage(1);
+  };
+
   const openCreateModal = () => {
     setEditing(null);
     setFormError("");
@@ -221,7 +355,7 @@ export default function CandidatesPage() {
       email: "",
       city: "",
       state: "",
-      productType: "Personal Loan",
+      productType: "",
       requestedAmount: "0",
       status: "New",
       assignedTo: "",
@@ -240,7 +374,7 @@ export default function CandidatesPage() {
       email: c.email || "",
       city: c.city || "",
       state: c.state || "",
-      productType: c.productType || "Personal Loan",
+      productType: c.productType || "",
       requestedAmount: String(c.requestedAmount || 0),
       status: c.status,
       assignedTo: c.assignedTo?._id || "",
@@ -273,18 +407,6 @@ export default function CandidatesPage() {
   const deleteCandidate = async (id: string) => {
     if (!confirm("Delete this candidate and all linked logs?")) return;
     await api.delete(`/api/candidates/${id}`);
-    loadCandidates();
-  };
-
-  const bulkDeleteCandidates = async () => {
-    if (!selectedCandidateIds.length) return;
-    if (
-      !confirm(
-        `Delete ${selectedCandidateIds.length} selected candidates permanently?`
-      )
-    )
-      return;
-    await api.delete("/api/candidates", { ids: selectedCandidateIds });
     loadCandidates();
   };
 
@@ -336,11 +458,13 @@ export default function CandidatesPage() {
           rowNumber: idx + 2,
           name:
             lowerMap.name ||
-            lowerMap["candidate name"] ||
             lowerMap["full name"] ||
+            lowerMap["candidate name"] ||
+            lowerMap["customer name"] ||
             lowerMap.candidate ||
             "",
           phone:
+            lowerMap.number ||
             lowerMap.phone ||
             lowerMap.mobile ||
             lowerMap["mobile number"] ||
@@ -354,7 +478,13 @@ export default function CandidatesPage() {
             "",
           alternatePhone: lowerMap.alternatephone || lowerMap["alt phone"] || "",
           email: lowerMap.email || "",
-          city: lowerMap.city || lowerMap.location || "",
+          city:
+            lowerMap.location ||
+            lowerMap.city ||
+            lowerMap.address ||
+            lowerMap.area ||
+            lowerMap.place ||
+            "",
           state: lowerMap.state || "",
           source: lowerMap.source || "Excel Upload",
           productType:
@@ -362,7 +492,7 @@ export default function CandidatesPage() {
             lowerMap.product ||
             lowerMap.loan ||
             lowerMap["loan type"] ||
-            "Personal Loan",
+            "",
           requestedAmount:
             lowerMap.requestedamount ||
             lowerMap["loan amount"] ||
@@ -393,7 +523,7 @@ export default function CandidatesPage() {
     setUploadProgress(0);
     setBulkResult(null);
 
-    const CHUNK_SIZE = 500;
+    const CHUNK_SIZE = 1000;
     let batchId: string | undefined;
     let latestTotals = {
       totalRows: 0,
@@ -408,7 +538,7 @@ export default function CandidatesPage() {
         const isFinalChunk = i + CHUNK_SIZE >= parsedRows.length;
         const res = await api.post<{
           batchId: string;
-          batchTotals: typeof latestTotals;
+          batchTotals: Omit<typeof latestTotals, "batchId">;
         }>("/api/candidates/bulk-upload", {
           batchId,
           batchName: bulkBatchName || "Bulk Import",
@@ -425,7 +555,10 @@ export default function CandidatesPage() {
           Math.min(100, Math.round(((i + chunk.length) / parsedRows.length) * 100))
         );
       }
-      setBulkResult(latestTotals);
+      setBulkResult({
+        batchId: batchId || "",
+        ...latestTotals,
+      });
       loadCandidates();
       loadBatches();
     } catch (err) {
@@ -448,39 +581,71 @@ export default function CandidatesPage() {
   };
 
   const downloadSampleTemplate = () => {
-    exportToCsv("candidate_upload_sample.csv", [
+    exportToCsv("leads_upload_template.csv", [
       {
         Name: "Rahul Sharma",
-        Phone: "9876543210",
-        Email: "rahul@example.com",
-        City: "Delhi",
-        State: "Delhi",
-        ProductType: "Personal Loan",
-        RequestedAmount: 350000,
-        Source: "Facebook Ads",
-        Notes: "Interested in quick disbursal",
+        Number: "9876543210",
+        Location: "Delhi",
+      },
+      {
+        Name: "Priya Verma",
+        Number: "9811223344",
+        Location: "Mumbai",
       },
     ]);
   };
 
+  const handleJumpPage = (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = Number(jumpPageInput);
+    if (!Number.isFinite(target) || target < 1 || target > totalPages) return;
+    setPage(Math.floor(target));
+    setJumpPageInput("");
+  };
+
+  const startRow = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
+  const endRow = Math.min(totalCount, page * pageSize);
+
   return (
     <AppShell
       title="Candidates & Lead Pipeline"
-      subtitle={`${totalCount.toLocaleString()} total records • Indexed for 60,000+ monthly leads`}
+      subtitle={`${totalCount.toLocaleString()} matching leads • Indexed for 60,000+ monthly records`}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {isAdmin && (
-            <button
-              onClick={() => setBulkOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white hover:bg-[#EEF2FF] text-[#4C5CE5] text-xs font-semibold shadow-2xs transition cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Bulk Upload Excel
-            </button>
+            <>
+              <button
+                onClick={() => {
+                  setBulkError("");
+                  setBulkOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#EEF2FF] text-[#4C5CE5] text-xs font-semibold shadow-2xs transition cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Bulk Upload Excel
+              </button>
+              <button
+                onClick={() => {
+                  setBulkAssignBatchId(undefined);
+                  setBulkAssignOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#EEF2FF] text-slate-800 text-xs font-semibold shadow-2xs transition cursor-pointer"
+              >
+                <Shuffle className="w-3.5 h-3.5 text-[#4C5CE5]" />
+                Bulk Assign
+              </button>
+              <button
+                onClick={() => setBulkDeleteOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-rose-50 text-rose-600 text-xs font-semibold shadow-2xs transition cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Bulk Delete
+              </button>
+            </>
           )}
           <button
             onClick={openCreateModal}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#4C5CE5] hover:bg-[#3e4ed6] text-white text-xs font-semibold shadow-sm shadow-[#4C5CE5]/25 transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#4C5CE5] hover:bg-[#3e4ed6] text-white text-xs font-semibold shadow-sm shadow-[#4C5CE5]/25 transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Candidate
@@ -489,118 +654,342 @@ export default function CandidatesPage() {
       }
     >
       {isAdmin && (
-        <div className="inline-flex p-1 rounded-full bg-white mb-5 shadow-2xs">
-          <button
-            onClick={() => setActiveTab("list")}
-            className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
-              activeTab === "list"
-                ? "bg-[#E8ECFD] text-[#4C5CE5]"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Candidate Directory
-          </button>
-          <button
-            onClick={() => setActiveTab("batches")}
-            className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
-              activeTab === "batches"
-                ? "bg-[#E8ECFD] text-[#4C5CE5]"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Bulk Upload Batches
-          </button>
-        </div>
+        <>
+          {/* Pool Overview Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            <button
+              type="button"
+              onClick={() => {
+                setAssignedFilter("");
+                setActiveTab("list");
+                setPage(1);
+              }}
+              className={`text-left p-4 rounded-[22px] bg-white border transition cursor-pointer shadow-[0_2px_12px_rgba(20,27,45,0.03)] ${
+                assignedFilter === "" && activeTab === "list"
+                  ? "border-[#4C5CE5] ring-2 ring-[#4C5CE5]/15"
+                  : "border-transparent hover:border-slate-200"
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
+                <span>All CRM Leads</span>
+                <Layers className="w-4 h-4 text-[#4C5CE5]" />
+              </div>
+              <p className="text-2xl font-bold text-[#141b2d] mt-1.5 tabular-nums">
+                {poolStats.totalLeads.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Click to view all records
+              </p>
+            </button>
+
+            <div
+              onClick={() => {
+                setAssignedFilter("unassigned");
+                setActiveTab("list");
+                setPage(1);
+              }}
+              className={`text-left p-4 rounded-[22px] bg-white border transition cursor-pointer shadow-[0_2px_12px_rgba(20,27,45,0.03)] ${
+                assignedFilter === "unassigned"
+                  ? "border-amber-400 ring-2 ring-amber-400/20"
+                  : "border-transparent hover:border-slate-200"
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
+                <span>Unassigned Pool</span>
+                <UserX className="w-4 h-4 text-amber-600" />
+              </div>
+              <div className="flex items-end justify-between gap-2 mt-1.5">
+                <p className="text-2xl font-bold text-amber-600 tabular-nums">
+                  {poolStats.unassignedCount.toLocaleString()}
+                </p>
+                {poolStats.unassignedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setBulkAssignBatchId(undefined);
+                      setBulkAssignOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 text-[11px] font-bold cursor-pointer"
+                  >
+                    Assign Pool →
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Ready for bulk allocation
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAssignedFilter("assigned");
+                setActiveTab("list");
+                setPage(1);
+              }}
+              className={`text-left p-4 rounded-[22px] bg-white border transition cursor-pointer shadow-[0_2px_12px_rgba(20,27,45,0.03)] ${
+                assignedFilter === "assigned"
+                  ? "border-emerald-500 ring-2 ring-emerald-500/15"
+                  : "border-transparent hover:border-slate-200"
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
+                <span>Assigned Leads</span>
+                <UserCheck className="w-4 h-4 text-emerald-600" />
+              </div>
+              <p className="text-2xl font-bold text-emerald-600 mt-1.5 tabular-nums">
+                {poolStats.assignedCount.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Active with calling team
+              </p>
+            </button>
+
+            <div className="p-4 rounded-[22px] bg-white border border-transparent shadow-[0_2px_12px_rgba(20,27,45,0.03)]">
+              <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
+                <span>Current Filter Match</span>
+                <FileSpreadsheet className="w-4 h-4 text-indigo-500" />
+              </div>
+              <p className="text-2xl font-bold text-[#141b2d] mt-1.5 tabular-nums">
+                {totalCount.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Page {page} of {totalPages.toLocaleString()}
+              </p>
+            </div>
+          </div>
+
+          {/* Employee Distribution Chips */}
+          {employeesWithCounts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 mb-4">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+                Team Allocation:
+              </span>
+              {employeesWithCounts.map((emp) => {
+                const selected = assignedFilter === emp._id;
+                return (
+                  <button
+                    key={emp._id}
+                    type="button"
+                    onClick={() => {
+                      setAssignedFilter(selected ? "" : emp._id);
+                      setActiveTab("list");
+                      setPage(1);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                      selected
+                        ? "bg-[#4C5CE5] text-white shadow-xs"
+                        : "bg-white text-slate-700 hover:bg-[#EEF2FF] shadow-2xs"
+                    }`}
+                  >
+                    <span>{emp.name}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                        selected
+                          ? "bg-white/20 text-white"
+                          : "bg-slate-100 text-[#4C5CE5]"
+                      }`}
+                    >
+                      {(emp.leadCount ?? 0).toLocaleString()}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* View Tabs */}
+          <div className="inline-flex p-1 rounded-full bg-white mb-4 shadow-2xs">
+            <button
+              onClick={() => setActiveTab("list")}
+              className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                activeTab === "list"
+                  ? "bg-[#E8ECFD] text-[#4C5CE5]"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Candidate Directory
+            </button>
+            <button
+              onClick={() => setActiveTab("batches")}
+              className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                activeTab === "batches"
+                  ? "bg-[#E8ECFD] text-[#4C5CE5]"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Bulk Upload Batches ({batchOptions.length})
+            </button>
+          </div>
+        </>
       )}
 
       {activeTab === "list" ? (
         <>
           {/* Filter Bar */}
-          <SurfaceCard className="p-4 mb-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-            <div className="relative lg:col-span-2">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Search candidate name, phone, email or city..."
-                className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
-              />
-            </div>
+          <SurfaceCard className="p-4 mb-5 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+              <div className="relative lg:col-span-2">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Search name, mobile number, location..."
+                  className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                />
+              </div>
 
-            <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setPage(1);
-              }}
-              className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
-            >
-              <option value="">All Statuses</option>
-              {STATUS_OPTIONS.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
-
-            {isAdmin && (
               <select
-                value={assignedFilter}
+                value={statusFilter}
                 onChange={(e) => {
-                  setAssignedFilter(e.target.value);
+                  setStatusFilter(e.target.value);
                   setPage(1);
                 }}
                 className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
               >
-                <option value="">All Employees</option>
-                <option value="unassigned">Unassigned Leads</option>
-                {employees.map((emp) => (
-                  <option key={emp._id} value={emp._id}>
-                    {emp.name} ({emp.employeeCode})
+                <option value="">All Statuses</option>
+                {STATUS_OPTIONS.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
                   </option>
                 ))}
               </select>
-            )}
 
-            <input
-              type="month"
-              title="Filter by Month"
-              value={monthFilter}
-              onChange={(e) => {
-                setMonthFilter(e.target.value);
-                setPage(1);
-              }}
-              className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
-            />
-            <input
-              type="date"
-              title="Filter by Exact Date"
-              value={dateFilter}
-              onChange={(e) => {
-                setDateFilter(e.target.value);
-                setPage(1);
-              }}
-              className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
-            />
+              {isAdmin && (
+                <select
+                  value={assignedFilter}
+                  onChange={(e) => {
+                    setAssignedFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
+                >
+                  <option value="">All Assignment States</option>
+                  <option value="unassigned">Unassigned Leads Only</option>
+                  <option value="assigned">Assigned Leads Only</option>
+                  {employees.map((emp) => (
+                    <option key={emp._id} value={emp._id}>
+                      {emp.name} ({emp.employeeCode})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {isAdmin && (
+                <select
+                  value={batchFilter}
+                  onChange={(e) => {
+                    setBatchFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
+                >
+                  <option value="">All Excel Batches</option>
+                  {batchOptions.map((b) => (
+                    <option key={b._id} value={b._id}>
+                      {b.batchName} ({b.insertedCount.toLocaleString()})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value);
+                  setPage(1);
+                }}
+                className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
+              >
+                <option value="updated">Sort: Recently Updated</option>
+                <option value="newest">Sort: Newest Uploaded</option>
+                <option value="oldest">Sort: Oldest Uploaded</option>
+                <option value="name">Sort: Name (A-Z)</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="month"
+                  title="Filter by Month"
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50/50 focus:bg-white"
+                />
+                <input
+                  type="date"
+                  title="Filter by Exact Date"
+                  value={dateFilter}
+                  onChange={(e) => {
+                    setDateFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50/50 focus:bg-white"
+                />
+                {hasAnyFilter && (
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <span>Rows per page:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                  <option value={250}>250</option>
+                </select>
+              </div>
+            </div>
           </SurfaceCard>
 
           <SurfaceCard className="overflow-hidden">
             {isAdmin && selectedCandidateIds.length > 0 && (
-              <div className="px-5 py-2.5 bg-[#EEF2FF] border-b border-indigo-100 flex items-center justify-between text-xs">
+              <div className="px-5 py-2.5 bg-[#EEF2FF] border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-bold text-[#4C5CE5]">
-                  {selectedCandidateIds.length} candidate(s) selected
+                  {selectedCandidateIds.length} lead(s) selected on this page
                 </span>
-                <button
-                  onClick={bulkDeleteCandidates}
-                  className="px-3 py-1 rounded-full bg-[#D93025] text-white font-semibold cursor-pointer"
-                >
-                  Delete Selected
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkAssignBatchId(undefined);
+                      setBulkAssignOpen(true);
+                    }}
+                    className="px-3 py-1 rounded-full bg-[#4C5CE5] text-white font-semibold cursor-pointer"
+                  >
+                    Assign Selected
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkDeleteOpen(true)}
+                    className="px-3 py-1 rounded-full bg-[#D93025] text-white font-semibold cursor-pointer"
+                  >
+                    Delete Selected
+                  </button>
+                </div>
               </div>
             )}
+
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200/80">
@@ -624,7 +1013,7 @@ export default function CandidatesPage() {
                       </th>
                     )}
                     <th className="py-3.5 px-5">Candidate</th>
-                    <th className="py-3.5 px-4">Contact & City</th>
+                    <th className="py-3.5 px-4">Number & Location</th>
                     <th className="py-3.5 px-4">Product & Value</th>
                     <th className="py-3.5 px-4">Status</th>
                     <th className="py-3.5 px-4">Assigned Owner</th>
@@ -635,21 +1024,24 @@ export default function CandidatesPage() {
                 <tbody className="divide-y divide-slate-100">
                   {loading ? (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-slate-400 text-xs">
+                      <td
+                        colSpan={isAdmin ? 8 : 7}
+                        className="py-12 text-center text-slate-400 text-xs"
+                      >
                         Loading candidate directory...
                       </td>
                     </tr>
                   ) : candidates.length === 0 ? (
                     <tr>
-                      <td colSpan={7}>
+                      <td colSpan={isAdmin ? 8 : 7}>
                         <EmptyState
                           icon={Users}
                           title="No candidates found"
-                          description="Add a new candidate or import leads via Excel/CSV bulk upload."
+                          description="Add a new candidate or import Name, Number & Location leads via Excel/CSV bulk upload."
                           action={
                             <button
                               onClick={openCreateModal}
-                              className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold"
+                              className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
                             >
                               + Add Candidate
                             </button>
@@ -696,16 +1088,29 @@ export default function CandidatesPage() {
                             {c.phone}
                           </p>
                           <p className="text-[11px] text-slate-500">
-                            {c.city || "India"}
+                            {c.city || "Location pending"}
                           </p>
                         </td>
                         <td className="py-3.5 px-4">
-                          <p className="text-xs font-semibold text-slate-800">
-                            {c.productType || "Personal Loan"}
-                          </p>
-                          <p className="text-xs text-slate-500 tabular-nums">
-                            {formatCurrencyINR(c.requestedAmount || 0)}
-                          </p>
+                          {c.productType || (c.requestedAmount || 0) > 0 ? (
+                            <>
+                              <p className="text-xs font-semibold text-slate-800">
+                                {c.productType || "Discussed"}
+                              </p>
+                              <p className="text-xs text-slate-500 tabular-nums">
+                                {formatCurrencyINR(c.requestedAmount || 0)}
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <p className="text-xs font-medium text-slate-400">
+                                Pending Discussion
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                To be filled on call
+                              </p>
+                            </>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           <StatusBadge status={c.status} />
@@ -788,26 +1193,94 @@ export default function CandidatesPage() {
               </table>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/40 flex items-center justify-between text-xs text-slate-600">
+            {/* Production Pagination Bar */}
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/40 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
               <span>
-                Page <strong>{page}</strong> of <strong>{totalPages}</strong> (
-                {totalCount.toLocaleString()} records)
+                Showing{" "}
+                <strong>
+                  {startRow.toLocaleString()}–{endRow.toLocaleString()}
+                </strong>{" "}
+                of <strong>{totalCount.toLocaleString()}</strong> leads (Page{" "}
+                <strong>{page.toLocaleString()}</strong> of{" "}
+                <strong>{totalPages.toLocaleString()}</strong>)
               </span>
-              <div className="flex items-center gap-2">
-                <button
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => p - 1)}
-                  className="p-1.5 rounded-xl border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-50 cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => p + 1)}
-                  className="p-1.5 rounded-xl border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-50 cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    disabled={page <= 1}
+                    onClick={() => setPage(1)}
+                    title="First Page"
+                    className="p-1.5 rounded-xl border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <ChevronsLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => p - 1)}
+                    title="Previous Page"
+                    className="p-1.5 rounded-xl border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+
+                  {getVisiblePageNumbers(page, totalPages).map((item, idx) =>
+                    item === "..." ? (
+                      <span key={`dots-${idx}`} className="px-1.5 text-slate-400">
+                        ...
+                      </span>
+                    ) : (
+                      <button
+                        key={item}
+                        onClick={() => setPage(item)}
+                        className={`min-w-8 h-8 px-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                          page === item
+                            ? "bg-[#4C5CE5] text-white shadow-xs"
+                            : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    disabled={page >= totalPages}
+                    onClick={() => setPage((p) => p + 1)}
+                    title="Next Page"
+                    className="p-1.5 rounded-xl border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    disabled={page >= totalPages}
+                    onClick={() => setPage(totalPages)}
+                    title="Last Page"
+                    className="p-1.5 rounded-xl border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <ChevronsRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {totalPages > 5 && (
+                  <form onSubmit={handleJumpPage} className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={totalPages}
+                      value={jumpPageInput}
+                      onChange={(e) => setJumpPageInput(e.target.value)}
+                      placeholder="Page #"
+                      className="w-16 px-2 py-1 rounded-xl border border-slate-200 bg-white text-xs text-center"
+                    />
+                    <button
+                      type="submit"
+                      className="px-2.5 py-1 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold text-xs cursor-pointer"
+                    >
+                      Go
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
           </SurfaceCard>
@@ -848,34 +1321,45 @@ export default function CandidatesPage() {
                       </p>
                     </td>
                     <td className="py-3.5 px-4 text-xs font-mono">{b.monthKey}</td>
-                    <td className="py-3.5 px-4 font-bold tabular-nums">{b.totalRows}</td>
+                    <td className="py-3.5 px-4 font-bold tabular-nums">
+                      {b.totalRows.toLocaleString()}
+                    </td>
                     <td className="py-3.5 px-4 text-emerald-600 font-bold tabular-nums">
-                      {b.insertedCount}
+                      {b.insertedCount.toLocaleString()}
                     </td>
                     <td className="py-3.5 px-4 text-amber-600 font-bold tabular-nums">
-                      {b.duplicateCount}
+                      {b.duplicateCount.toLocaleString()}
                     </td>
                     <td className="py-3.5 px-4 text-rose-600 font-bold tabular-nums">
-                      {b.errorCount}
+                      {b.errorCount.toLocaleString()}
                     </td>
                     <td className="py-3.5 px-4">
                       <StatusBadge status={b.status} />
                     </td>
                     <td className="py-3.5 px-5 text-right">
                       <div className="inline-flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            setBulkAssignBatchId(b._id);
+                            setBulkAssignOpen(true);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4C5CE5] hover:bg-indigo-100 text-xs font-bold cursor-pointer"
+                        >
+                          Assign Batch
+                        </button>
                         {(b.importErrors?.length ?? 0) > 0 && (
                           <button
                             onClick={() => setErrorBatch(b)}
-                            className="px-3 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4C5CE5] hover:bg-indigo-100 text-xs font-bold cursor-pointer"
+                            className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-700 hover:bg-amber-100 text-xs font-bold cursor-pointer"
                           >
-                            Error Report ({b.importErrors?.length})
+                            Errors ({b.importErrors?.length})
                           </button>
                         )}
                         <button
                           onClick={() => deleteBatch(b._id)}
                           className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold cursor-pointer"
                         >
-                          Rollback Batch
+                          Delete Batch
                         </button>
                       </div>
                     </td>
@@ -915,7 +1399,7 @@ export default function CandidatesPage() {
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">
-                Phone Number *
+                Mobile Number *
               </label>
               <input
                 required
@@ -928,25 +1412,25 @@ export default function CandidatesPage() {
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">
-                Email
+                Location / City
               </label>
               <input
-                type="email"
-                value={formState.email}
+                value={formState.city}
                 onChange={(e) =>
-                  setFormState({ ...formState, email: e.target.value })
+                  setFormState({ ...formState, city: e.target.value })
                 }
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
               />
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">
-                City
+                Email (Optional)
               </label>
               <input
-                value={formState.city}
+                type="email"
+                value={formState.email}
                 onChange={(e) =>
-                  setFormState({ ...formState, city: e.target.value })
+                  setFormState({ ...formState, email: e.target.value })
                 }
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
               />
@@ -960,6 +1444,7 @@ export default function CandidatesPage() {
                 onChange={(e) =>
                   setFormState({ ...formState, productType: e.target.value })
                 }
+                placeholder="Filled after employee discussion"
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
               />
             </div>
@@ -1157,12 +1642,12 @@ export default function CandidatesPage() {
         </form>
       </Modal>
 
-      {/* Bulk Upload Modal */}
+      {/* Minimal 3-Field Bulk Upload Modal */}
       <Modal
         open={bulkOpen}
         onClose={() => !uploadingBulk && setBulkOpen(false)}
-        title="Bulk Upload Candidates (Excel / CSV)"
-        subtitle="Client-side Excel parser + 500-row chunked serverless ingestion"
+        title="Bulk Upload Leads (3 Fields: Name, Number, Location)"
+        subtitle="Upload 2,000–10,000+ leads in seconds; Product & Loan details are updated by employees after calling"
         maxWidthClass="max-w-2xl"
       >
         {bulkError && (
@@ -1171,28 +1656,31 @@ export default function CandidatesPage() {
           </div>
         )}
         <div className="space-y-4">
-          <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl p-3">
-            <div className="flex items-center gap-2 text-xs text-slate-600">
-              <FileSpreadsheet className="w-4 h-4 text-indigo-600" />
-              <span>Name, Phone, Email, City, ProductType, RequestedAmount</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EEF2FF]/70 border border-indigo-100 rounded-xl p-3">
+            <div className="flex items-center gap-2 text-xs text-slate-700">
+              <FileSpreadsheet className="w-4 h-4 text-[#4C5CE5] shrink-0" />
+              <span>
+                Excel/CSV Columns: <strong>Name</strong>,{" "}
+                <strong>Number</strong>, <strong>Location</strong>
+              </span>
             </div>
             <button
               type="button"
               onClick={downloadSampleTemplate}
-              className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#4C5CE5] hover:underline cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Sample CSV
+              Download 3-Column CSV Template
             </button>
           </div>
 
           <label className="flex flex-col items-center justify-center p-6 rounded-2xl border-2 border-dashed border-indigo-200 bg-indigo-50/30 hover:bg-indigo-50/60 transition cursor-pointer text-center">
-            <CloudUpload className="w-8 h-8 text-indigo-600 mb-2" />
+            <CloudUpload className="w-8 h-8 text-[#4C5CE5] mb-2" />
             <span className="text-sm font-bold text-slate-800">
               {bulkFileName || "Click to choose .xlsx, .xls or .csv file"}
             </span>
             <span className="text-xs text-slate-500 mt-0.5">
-              Supports 2,000–10,000+ rows per batch with duplicate detection
+              1,000-row chunked import • Instant duplicate number check
             </span>
             <input
               type="file"
@@ -1202,6 +1690,45 @@ export default function CandidatesPage() {
             />
           </label>
 
+          {parsedRows.length > 0 && (
+            <div className="rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-800">
+                  Preview ({parsedRows.length.toLocaleString()} rows parsed)
+                </span>
+                <span className="text-slate-500">Showing first 5 rows</span>
+              </div>
+              <table className="w-full text-xs text-left">
+                <thead className="bg-white text-[10px] uppercase text-slate-400 border-b border-slate-100">
+                  <tr>
+                    <th className="py-2 px-3">Row</th>
+                    <th className="py-2 px-3">Name</th>
+                    <th className="py-2 px-3">Number</th>
+                    <th className="py-2 px-3">Location</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {parsedRows.slice(0, 5).map((r, i) => (
+                    <tr key={i}>
+                      <td className="py-1.5 px-3 text-slate-400">
+                        {String(r.rowNumber || i + 2)}
+                      </td>
+                      <td className="py-1.5 px-3 font-semibold text-slate-800">
+                        {String(r.name || "—")}
+                      </td>
+                      <td className="py-1.5 px-3 font-mono text-slate-700">
+                        {String(r.phone || "—")}
+                      </td>
+                      <td className="py-1.5 px-3 text-slate-600">
+                        {String(r.city || "—")}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">
@@ -1210,7 +1737,7 @@ export default function CandidatesPage() {
               <input
                 value={bulkBatchName}
                 onChange={(e) => setBulkBatchName(e.target.value)}
-                placeholder="e.g. Dec 2026 Leads Batch 1"
+                placeholder="e.g. Dec 10k Leads Batch"
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
               />
             </div>
@@ -1229,7 +1756,7 @@ export default function CandidatesPage() {
 
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">
-              Lead Allocation Mode
+              Initial Assignment Option
             </label>
             <select
               value={allocationMode}
@@ -1240,12 +1767,14 @@ export default function CandidatesPage() {
               }
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
             >
-              <option value="unassigned">Keep Unassigned (Allocate Later)</option>
+              <option value="unassigned">
+                Keep in Unassigned Pool (Assign Equally or by Custom Count Next)
+              </option>
               <option value="round_robin">
-                Auto-Distribute Equally (Round Robin)
+                Auto-Split Equally Across Selected Employees Now
               </option>
               <option value="specific_employee">
-                Assign All to Selected Employee
+                Assign Entire File to Single Employee
               </option>
             </select>
           </div>
@@ -1285,16 +1814,6 @@ export default function CandidatesPage() {
             </div>
           )}
 
-          {parsedRows.length > 0 && (
-            <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-100 text-xs text-indigo-800 font-semibold">
-              Parsed{" "}
-              <span className="font-extrabold">
-                {parsedRows.length.toLocaleString()}
-              </span>{" "}
-              rows ready to import.
-            </div>
-          )}
-
           {(uploadingBulk || uploadProgress > 0) && (
             <div className="space-y-1.5">
               <div className="flex justify-between text-xs font-bold text-slate-600">
@@ -1303,7 +1822,7 @@ export default function CandidatesPage() {
               </div>
               <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-indigo-600 to-violet-600 transition-all"
+                  className="h-full bg-gradient-to-r from-[#4C5CE5] to-indigo-500 transition-all"
                   style={{ width: `${uploadProgress}%` }}
                 />
               </div>
@@ -1311,20 +1830,38 @@ export default function CandidatesPage() {
           )}
 
           {bulkResult && (
-            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-2">
               <p className="font-bold text-sm">Import Completed</p>
               <p>
-                Processed: {bulkResult.totalRows} • Inserted:{" "}
+                Processed: {bulkResult.totalRows.toLocaleString()} • Inserted:{" "}
                 <strong className="text-emerald-700">
-                  {bulkResult.insertedCount}
+                  {bulkResult.insertedCount.toLocaleString()}
                 </strong>{" "}
                 • Duplicates:{" "}
                 <strong className="text-amber-700">
-                  {bulkResult.duplicateCount}
+                  {bulkResult.duplicateCount.toLocaleString()}
                 </strong>{" "}
                 • Errors:{" "}
-                <strong className="text-rose-700">{bulkResult.errorCount}</strong>
+                <strong className="text-rose-700">
+                  {bulkResult.errorCount.toLocaleString()}
+                </strong>
               </p>
+              {allocationMode === "unassigned" && bulkResult.insertedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const bId = bulkResult.batchId;
+                    setBulkOpen(false);
+                    setBulkAssignBatchId(bId || undefined);
+                    setBulkAssignOpen(true);
+                  }}
+                  className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#4C5CE5] text-white text-xs font-bold cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  Assign These {bulkResult.insertedCount.toLocaleString()} Leads to
+                  Employees Now →
+                </button>
+              )}
             </div>
           )}
 
@@ -1341,13 +1878,52 @@ export default function CandidatesPage() {
               type="button"
               disabled={uploadingBulk || parsedRows.length === 0}
               onClick={runChunkedUpload}
-              className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-bold"
+              className="px-5 py-2 rounded-xl bg-[#4C5CE5] hover:bg-[#3e4ed6] disabled:opacity-50 text-white text-sm font-bold cursor-pointer"
             >
               {uploadingBulk ? "Importing..." : "Start Bulk Import"}
             </button>
           </div>
         </div>
       </Modal>
+
+      {/* Bulk Assign Modal */}
+      {isAdmin && (
+        <BulkAssignModal
+          open={bulkAssignOpen}
+          onClose={() => {
+            setBulkAssignOpen(false);
+            setBulkAssignBatchId(undefined);
+          }}
+          onSuccess={() => {
+            loadCandidates();
+            loadBatches();
+          }}
+          employees={employeesWithCounts}
+          batches={batchOptions}
+          selectedCandidateIds={selectedCandidateIds}
+          unassignedCount={poolStats.unassignedCount}
+          filteredTotal={totalCount}
+          activeFilter={activeFilterSnapshot}
+          initialBatchId={bulkAssignBatchId}
+        />
+      )}
+
+      {/* Bulk Delete Modal */}
+      {isAdmin && (
+        <BulkDeleteModal
+          open={bulkDeleteOpen}
+          onClose={() => setBulkDeleteOpen(false)}
+          onSuccess={() => {
+            loadCandidates();
+            loadBatches();
+          }}
+          selectedCandidateIds={selectedCandidateIds}
+          filteredTotal={totalCount}
+          unassignedCount={poolStats.unassignedCount}
+          batches={batchOptions}
+          activeFilter={activeFilterSnapshot}
+        />
+      )}
 
       {/* Import Error Report Modal */}
       <Modal

@@ -49,7 +49,7 @@ const CandidateSchema = new Schema<ICandidate>(
     city: { type: String, trim: true },
     state: { type: String, trim: true },
     source: { type: String, default: "Excel Upload", trim: true },
-    productType: { type: String, default: "Personal Loan", trim: true },
+    productType: { type: String, default: "", trim: true },
     requestedAmount: { type: Number, default: 0 },
     status: {
       type: String,
@@ -83,6 +83,8 @@ const CandidateSchema = new Schema<ICandidate>(
 // Optimized compound indexes for 60,000+ monthly records
 CandidateSchema.index({ phone: 1 }, { unique: true });
 CandidateSchema.index({ assignedTo: 1, status: 1, updatedAt: -1 });
+CandidateSchema.index({ assignedTo: 1, createdAt: -1 });
+CandidateSchema.index({ uploadBatchId: 1, assignedTo: 1, _id: 1 });
 CandidateSchema.index({ monthKey: 1, assignedTo: 1, status: 1 });
 CandidateSchema.index({ nextFollowUpAt: 1, assignedTo: 1 });
 CandidateSchema.index({ createdAt: -1 });

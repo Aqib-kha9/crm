@@ -152,7 +152,7 @@ export async function POST(req: NextRequest) {
         city: String(r.city || "").trim(),
         state: String(r.state || "").trim(),
         source: String(r.source || "Excel Upload").trim(),
-        productType: String(r.productType || "Personal Loan").trim(),
+        productType: String(r.productType || "").trim(),
         requestedAmount: Number.isFinite(amountNum) ? amountNum : 0,
         status: matchedStatus,
         notes: String(r.notes || "").trim(),

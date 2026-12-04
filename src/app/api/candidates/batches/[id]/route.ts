@@ -1,11 +1,9 @@
 import { NextRequest } from "next/server";
+import mongoose from "mongoose";
 import { requireAdmin } from "@/lib/auth";
 import { UploadBatch } from "@/models/UploadBatch";
 import { Candidate } from "@/models/Candidate";
-import { CallLog } from "@/models/CallLog";
-import { CallRecording } from "@/models/CallRecording";
-import { LeadTransfer } from "@/models/LeadTransfer";
-import { FileLogin } from "@/models/FileLogin";
+import { cascadeDeleteCandidatesByIds } from "@/lib/candidate-query";
 import { ok, fail, handleApiError } from "@/lib/api-response";
 
 export async function GET(
@@ -35,30 +33,20 @@ export async function DELETE(
     const batch = await UploadBatch.findById(id);
     if (!batch) return fail("Batch not found", 404);
 
-    const candidateIds = await Candidate.find({ uploadBatchId: id }).distinct(
-      "_id"
+    const candidateDocs = await Candidate.find({ uploadBatchId: id })
+      .select("_id")
+      .lean();
+    const candidateIds = candidateDocs.map(
+      (d) => d._id as mongoose.Types.ObjectId
     );
-    const [deletedCandidates] = await Promise.all([
-      Candidate.deleteMany({ uploadBatchId: id }),
-      candidateIds.length > 0
-        ? CallLog.deleteMany({ candidateId: { $in: candidateIds } })
-        : Promise.resolve(),
-      candidateIds.length > 0
-        ? CallRecording.deleteMany({ candidateId: { $in: candidateIds } })
-        : Promise.resolve(),
-      candidateIds.length > 0
-        ? LeadTransfer.deleteMany({ candidateId: { $in: candidateIds } })
-        : Promise.resolve(),
-      candidateIds.length > 0
-        ? FileLogin.deleteMany({ candidateId: { $in: candidateIds } })
-        : Promise.resolve(),
-    ]);
+    const deletedCandidatesCount =
+      await cascadeDeleteCandidatesByIds(candidateIds);
 
     await UploadBatch.findByIdAndDelete(id);
 
     return ok({
       deletedBatch: true,
-      deletedCandidatesCount: deletedCandidates.deletedCount,
+      deletedCandidatesCount,
     });
   } catch (err) {
     return handleApiError(err);

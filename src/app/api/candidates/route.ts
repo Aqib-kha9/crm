@@ -3,13 +3,21 @@ import { z } from "zod";
 import mongoose from "mongoose";
 import { requireAuth, requireAdmin } from "@/lib/auth";
 import { Candidate, CANDIDATE_STATUSES } from "@/models/Candidate";
-import { CallLog } from "@/models/CallLog";
-import { CallRecording } from "@/models/CallRecording";
-import { FileLogin } from "@/models/FileLogin";
 import { LeadTransfer } from "@/models/LeadTransfer";
+import { UploadBatch } from "@/models/UploadBatch";
 import { User } from "@/models/User";
 import { getLocalDateKey } from "@/lib/geo";
-import { ok, created, fail, handleApiError, normalizePhone } from "@/lib/api-response";
+import {
+  buildCandidateFilter,
+  cascadeDeleteCandidatesByIds,
+} from "@/lib/candidate-query";
+import {
+  ok,
+  created,
+  fail,
+  handleApiError,
+  normalizePhone,
+} from "@/lib/api-response";
 
 const createCandidateSchema = z.object({
   name: z.string().min(2, "Candidate name is required"),
@@ -27,68 +35,59 @@ const createCandidateSchema = z.object({
   monthKey: z.string().optional(),
 });
 
+const SORT_MAP: Record<string, Record<string, 1 | -1>> = {
+  newest: { createdAt: -1, _id: -1 },
+  oldest: { createdAt: 1, _id: 1 },
+  updated: { updatedAt: -1, _id: -1 },
+  name: { name: 1, _id: 1 },
+};
+
 export async function GET(req: NextRequest) {
   try {
     const { user } = await requireAuth(req);
     const { searchParams } = new URL(req.url);
 
     const page = Math.max(1, Number(searchParams.get("page") || 1));
-    const limit = Math.min(100, Math.max(1, Number(searchParams.get("limit") || 25)));
+    const limit = Math.min(250, Math.max(1, Number(searchParams.get("limit") || 50)));
     const search = (searchParams.get("search") || "").trim();
     const status = searchParams.get("status") || "";
     const assignedTo = searchParams.get("assignedTo") || "";
     const monthKey = searchParams.get("monthKey") || "";
     const dateKey = searchParams.get("dateKey") || "";
+    const uploadBatchId = searchParams.get("uploadBatchId") || "";
     const followUpOnly = searchParams.get("followUpOnly") === "true";
+    const includeStats = searchParams.get("includeStats") === "true";
+    const sortBy = searchParams.get("sortBy") || "updated";
 
-    const filter: Record<string, unknown> = {};
+    const filter = buildCandidateFilter(
+      {
+        search,
+        status,
+        assignedTo,
+        monthKey,
+        dateKey,
+        uploadBatchId,
+        followUpOnly,
+      },
+      user.role,
+      user._id as mongoose.Types.ObjectId
+    );
 
-    // Employees can only view their own assigned candidates
-    if (user.role !== "admin") {
-      filter.assignedTo = user._id;
-    } else if (assignedTo === "unassigned") {
-      filter.assignedTo = null;
-    } else if (assignedTo && mongoose.Types.ObjectId.isValid(assignedTo)) {
-      filter.assignedTo = new mongoose.Types.ObjectId(assignedTo);
-    }
-
-    if (status && CANDIDATE_STATUSES.includes(status as (typeof CANDIDATE_STATUSES)[number])) {
-      filter.status = status;
-    }
-    if (monthKey) {
-      filter.monthKey = monthKey;
-    }
-    if (dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
-      const tzOffsetMs = 330 * 60 * 1000;
-      const start = new Date(
-        new Date(`${dateKey}T00:00:00.000Z`).getTime() - tzOffsetMs
-      );
-      const end = new Date(
-        new Date(`${dateKey}T23:59:59.999Z`).getTime() - tzOffsetMs
-      );
-      filter.createdAt = { $gte: start, $lte: end };
-    }
-    if (followUpOnly) {
-      filter.nextFollowUpAt = { $ne: null };
-    }
-    if (search) {
-      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const regex = new RegExp(escaped, "i");
-      filter.$or = [
-        { name: regex },
-        { phone: regex },
-        { alternatePhone: regex },
-        { email: regex },
-        { city: regex },
-      ];
-    }
-
+    const sortSpec = SORT_MAP[sortBy] || SORT_MAP.updated;
     const skip = (page - 1) * limit;
 
-    const [items, total, employees] = await Promise.all([
+    const [
+      items,
+      total,
+      employees,
+      totalLeads,
+      unassignedCount,
+      employeeLeadCounts,
+      batches,
+    ] = await Promise.all([
       Candidate.find(filter)
         .populate("assignedTo", "name employeeCode email phone")
-        .sort({ updatedAt: -1 })
+        .sort(sortSpec)
         .skip(skip)
         .limit(limit)
         .lean(),
@@ -99,9 +98,28 @@ export async function GET(req: NextRequest) {
             .sort({ name: 1 })
             .lean()
         : Promise.resolve([]),
+      includeStats && user.role === "admin"
+        ? Candidate.countDocuments({})
+        : Promise.resolve(0),
+      includeStats && user.role === "admin"
+        ? Candidate.countDocuments({ assignedTo: null })
+        : Promise.resolve(0),
+      includeStats && user.role === "admin"
+        ? Candidate.aggregate([
+            { $match: { assignedTo: { $ne: null } } },
+            { $group: { _id: "$assignedTo", count: { $sum: 1 } } },
+          ])
+        : Promise.resolve([]),
+      includeStats && user.role === "admin"
+        ? UploadBatch.find()
+            .select("batchName fileName monthKey insertedCount totalRows createdAt")
+            .sort({ createdAt: -1 })
+            .limit(30)
+            .lean()
+        : Promise.resolve([]),
     ]);
 
-    return ok({
+    const payload: Record<string, unknown> = {
       candidates: items,
       pagination: {
         page,
@@ -110,7 +128,24 @@ export async function GET(req: NextRequest) {
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
       employees,
-    });
+    };
+
+    if (includeStats && user.role === "admin") {
+      payload.poolStats = {
+        totalLeads,
+        unassignedCount,
+        assignedCount: Math.max(0, totalLeads - unassignedCount),
+      };
+      payload.employeeLeadCounts = (
+        employeeLeadCounts as Array<{ _id: mongoose.Types.ObjectId; count: number }>
+      ).map((e) => ({
+        employeeId: String(e._id),
+        count: e.count,
+      }));
+      payload.batches = batches;
+    }
+
+    return ok(payload);
   } catch (err) {
     return handleApiError(err);
   }
@@ -128,7 +163,10 @@ export async function POST(req: NextRequest) {
 
     const duplicate = await Candidate.findOne({ phone });
     if (duplicate) {
-      return fail(`Duplicate phone number: candidate "${duplicate.name}" already exists`, 409);
+      return fail(
+        `Duplicate phone number: candidate "${duplicate.name}" already exists`,
+        409
+      );
     }
 
     const monthKey = body.monthKey || getLocalDateKey().slice(0, 7);
@@ -144,12 +182,14 @@ export async function POST(req: NextRequest) {
     const candidate = await Candidate.create({
       name: body.name.trim(),
       phone,
-      alternatePhone: body.alternatePhone ? normalizePhone(body.alternatePhone) : "",
+      alternatePhone: body.alternatePhone
+        ? normalizePhone(body.alternatePhone)
+        : "",
       email: body.email?.trim() || "",
       city: body.city?.trim() || "",
       state: body.state?.trim() || "",
       source: body.source?.trim() || "Manual Entry",
-      productType: body.productType?.trim() || "Personal Loan",
+      productType: body.productType?.trim() || "",
       requestedAmount: body.requestedAmount ?? 0,
       status: body.status || "New",
       assignedTo: assignedId,
@@ -186,18 +226,14 @@ export async function DELETE(req: NextRequest) {
     const { ids } = z
       .object({ ids: z.array(z.string()).min(1) })
       .parse(await req.json());
-    const validIds = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    const validIds = ids
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
     if (validIds.length === 0) {
       return fail("No valid candidate IDs provided", 400);
     }
-    const [result] = await Promise.all([
-      Candidate.deleteMany({ _id: { $in: validIds } }),
-      CallLog.deleteMany({ candidateId: { $in: validIds } }),
-      CallRecording.deleteMany({ candidateId: { $in: validIds } }),
-      LeadTransfer.deleteMany({ candidateId: { $in: validIds } }),
-      FileLogin.deleteMany({ candidateId: { $in: validIds } }),
-    ]);
-    return ok({ deletedCount: result.deletedCount });
+    const deletedCount = await cascadeDeleteCandidatesByIds(validIds);
+    return ok({ deletedCount });
   } catch (err) {
     return handleApiError(err);
   }
