@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   MapPinCheck,
   UserCog,
+  ClipboardCheck,
   BarChart3,
   Settings,
   LogOut,
@@ -42,6 +43,7 @@ const MAIN_NAV: NavItem[] = [
   { label: "Lead Transfers", href: "/transfers", icon: ArrowLeftRight, adminOnly: true },
   { label: "Swap Shift", href: "/swaps", icon: RefreshCw, adminOnly: true },
   { label: "Employees", href: "/employees", icon: UserCog, adminOnly: true },
+  { label: "Meeting & Activity", href: "/employees/activity", icon: ClipboardCheck, adminOnly: true },
   { label: "Reports & Analytics", href: "/reports", icon: BarChart3 },
 ];
 
@@ -65,6 +67,11 @@ export function AppShell({
   const [pwdForm, setPwdForm] = useState({ currentPassword: "", newPassword: "" });
   const [pwdMsg, setPwdMsg] = useState("");
   const [pwdErr, setPwdErr] = useState("");
+  const [navTooltip, setNavTooltip] = useState<{
+    label: string;
+    top: number;
+    left: number;
+  } | null>(null);
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,54 +114,77 @@ export function AppShell({
   return (
     <div className="min-h-screen flex p-2 sm:p-4 gap-3 sm:gap-5 max-w-[1680px] mx-auto">
       {/* Desktop Floating Icon Rail Sidebar (Clinexa-style) */}
-      <aside className="hidden lg:flex flex-col items-center justify-between w-[64px] shrink-0 sticky top-4 h-[calc(100vh-2rem)] py-1">
-        <div className="flex flex-col items-center gap-4">
-          {/* Brand Logo */}
-          <Link
-            href="/dashboard"
-            title={settings?.companyName || "Fycle Groww Pvt Ltd"}
-            className="w-12 h-12 rounded-2xl bg-white shadow-[0_2px_14px_rgba(20,27,45,0.05)] overflow-hidden border border-slate-200/60 flex items-center justify-center hover:scale-105 transition"
-          >
-            <img
-              src="/company-icon.png"
-              alt={settings?.companyName || "Fycle Groww Pvt Ltd"}
-              className="w-full h-full object-cover"
-            />
-          </Link>
+      <aside className="hidden lg:flex flex-col items-center justify-between gap-3 w-[64px] shrink-0 sticky top-4 h-[calc(100vh-2rem)] py-1">
+        {/* Brand Logo */}
+        <Link
+          href="/dashboard"
+          title={settings?.companyName || "Fycle Groww Pvt Ltd"}
+          className="w-12 h-12 shrink-0 rounded-2xl bg-white shadow-[0_2px_14px_rgba(20,27,45,0.05)] overflow-hidden border border-slate-200/60 flex items-center justify-center hover:scale-105 transition"
+        >
+          <img
+            src="/company-icon.png"
+            alt={settings?.companyName || "Fycle Groww Pvt Ltd"}
+            className="w-full h-full object-cover"
+          />
+        </Link>
 
-          {/* Main Floating Vertical Pill Navigation */}
-          <nav className="bg-white rounded-[32px] py-2.5 px-2 shadow-[0_2px_16px_rgba(20,27,45,0.04)] flex flex-col items-center gap-1.5">
-            {visibleItems.map((item) => {
-              const Icon = item.icon;
-              const active =
-                pathname === item.href || pathname.startsWith(`${item.href}/`);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  title={item.label}
-                  className={`group relative w-10 h-10 rounded-full flex items-center justify-center transition-all ${
-                    active
-                      ? "bg-[#4C5CE5] text-white shadow-md shadow-[#4C5CE5]/30"
-                      : "text-slate-500 hover:bg-[#EEF2FF] hover:text-[#4C5CE5]"
-                  }`}
-                >
-                  <Icon className="w-[18px] h-[18px]" />
-                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute left-14 z-50 whitespace-nowrap px-3 py-1.5 rounded-xl bg-[#141b2d] text-white text-xs font-semibold shadow-lg">
-                    {item.label}
-                  </span>
-                </Link>
-              );
-            })}
-          </nav>
-        </div>
+        {/* Scrollable Middle Floating Vertical Pill Navigation */}
+        <nav
+          onScroll={() => setNavTooltip(null)}
+          className="sidebar-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain bg-white rounded-[32px] py-2.5 px-2 shadow-[0_2px_16px_rgba(20,27,45,0.04)] flex flex-col items-center gap-1.5"
+        >
+          {visibleItems.map((item) => {
+            const Icon = item.icon;
+            const hasMoreSpecificMatch = MAIN_NAV.some(
+              (other) =>
+                other.href !== item.href &&
+                other.href.startsWith(`${item.href}/`) &&
+                pathname.startsWith(other.href)
+            );
+            const active = hasMoreSpecificMatch
+              ? pathname === item.href
+              : pathname === item.href || pathname.startsWith(`${item.href}/`);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={item.label}
+                onMouseEnter={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setNavTooltip({
+                    label: item.label,
+                    top: rect.top + rect.height / 2,
+                    left: rect.right + 12,
+                  });
+                }}
+                onMouseLeave={() => setNavTooltip(null)}
+                className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all ${
+                  active
+                    ? "bg-[#4C5CE5] text-white shadow-md shadow-[#4C5CE5]/30"
+                    : "text-slate-500 hover:bg-[#EEF2FF] hover:text-[#4C5CE5]"
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px]" />
+              </Link>
+            );
+          })}
+        </nav>
 
         {/* Bottom Floating Utility Pill */}
-        <div className="bg-white rounded-[32px] py-2 px-2 shadow-[0_2px_16px_rgba(20,27,45,0.04)] flex flex-col items-center gap-1.5">
+        <div className="shrink-0 bg-white rounded-[32px] py-2 px-2 shadow-[0_2px_16px_rgba(20,27,45,0.04)] flex flex-col items-center gap-1.5">
           {user.role === "admin" && (
             <Link
               href="/settings"
               title="Settings"
+              onMouseEnter={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setNavTooltip({
+                  label: "Settings",
+                  top: rect.top + rect.height / 2,
+                  left: rect.right + 12,
+                });
+              }}
+              onMouseLeave={() => setNavTooltip(null)}
               className={`w-10 h-10 rounded-full flex items-center justify-center transition ${
                 pathname === "/settings"
                   ? "bg-[#4C5CE5] text-white shadow-md shadow-[#4C5CE5]/30"
@@ -167,17 +197,36 @@ export function AppShell({
           <button
             onClick={logout}
             title="Sign Out"
+            onMouseEnter={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setNavTooltip({
+                label: "Sign Out",
+                top: rect.top + rect.height / 2,
+                left: rect.right + 12,
+              });
+            }}
+            onMouseLeave={() => setNavTooltip(null)}
             className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer"
           >
             <LogOut className="w-[18px] h-[18px]" />
           </button>
         </div>
+
+        {/* Fixed Hover Tooltip outside scroll container so labels never clip */}
+        {navTooltip && (
+          <div
+            style={{ top: navTooltip.top, left: navTooltip.left }}
+            className="pointer-events-none fixed z-50 -translate-y-1/2 whitespace-nowrap px-3 py-1.5 rounded-xl bg-[#141b2d] text-white text-xs font-semibold shadow-lg"
+          >
+            {navTooltip.label}
+          </div>
+        )}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-72 h-full bg-white p-5 flex flex-col justify-between shadow-2xl relative z-10">
+          <div className="w-72 h-full overflow-y-auto overscroll-contain bg-white p-5 flex flex-col justify-between gap-4 shadow-2xl relative z-10">
             <div>
               <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-100">
                 <div className="flex items-center gap-2.5">
@@ -202,9 +251,16 @@ export function AppShell({
               <nav className="space-y-1">
                 {visibleItems.map((item) => {
                   const Icon = item.icon;
-                  const active =
-                    pathname === item.href ||
-                    pathname.startsWith(`${item.href}/`);
+                  const hasMoreSpecificMatch = MAIN_NAV.some(
+                    (other) =>
+                      other.href !== item.href &&
+                      other.href.startsWith(`${item.href}/`) &&
+                      pathname.startsWith(other.href)
+                  );
+                  const active = hasMoreSpecificMatch
+                    ? pathname === item.href
+                    : pathname === item.href ||
+                      pathname.startsWith(`${item.href}/`);
                   return (
                     <Link
                       key={item.href}

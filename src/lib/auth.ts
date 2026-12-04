@@ -30,7 +30,10 @@ export async function verifyPassword(
   return bcrypt.compare(password, hash);
 }
 
-export async function signAuthToken(payload: JwtPayload): Promise<string> {
+export async function signAuthToken(
+  payload: JwtPayload,
+  expiresIn: string = "365d"
+): Promise<string> {
   return new SignJWT({
     email: payload.email,
     role: payload.role,
@@ -39,7 +42,7 @@ export async function signAuthToken(payload: JwtPayload): Promise<string> {
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.sub)
     .setIssuedAt()
-    .setExpirationTime("7d")
+    .setExpirationTime(expiresIn)
     .sign(getSecretKey());
 }
 

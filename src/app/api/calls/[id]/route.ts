@@ -7,6 +7,8 @@ import { ok, fail, handleApiError } from "@/lib/api-response";
 
 const patchSchema = z.object({
   callStatus: z.enum(CALL_STATUSES).optional(),
+  productType: z.string().optional(),
+  requestedAmount: z.number().min(0).optional(),
   remarks: z.string().optional(),
   durationSeconds: z.number().min(0).optional(),
   followUpDate: z.string().nullable().optional(),
@@ -36,6 +38,18 @@ export async function PATCH(
       callLog.callStatus = body.callStatus;
       await Candidate.findByIdAndUpdate(callLog.candidateId, {
         $set: { lastCallStatus: body.callStatus },
+      });
+    }
+    if (body.productType !== undefined && body.productType.trim() !== "") {
+      callLog.productType = body.productType.trim();
+      await Candidate.findByIdAndUpdate(callLog.candidateId, {
+        $set: { productType: body.productType.trim() },
+      });
+    }
+    if (body.requestedAmount !== undefined && body.requestedAmount > 0) {
+      callLog.requestedAmount = body.requestedAmount;
+      await Candidate.findByIdAndUpdate(callLog.candidateId, {
+        $set: { requestedAmount: body.requestedAmount },
       });
     }
     if (body.remarks !== undefined) callLog.remarks = body.remarks.trim();

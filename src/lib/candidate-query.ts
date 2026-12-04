@@ -9,16 +9,18 @@ import { SwapShift } from "@/models/SwapShift";
 export interface CandidateFilterInput {
   search?: string;
   status?: string;
+  queue?: string;
   assignedTo?: string;
   monthKey?: string;
   dateKey?: string;
+  datePreset?: string;
   uploadBatchId?: string;
   followUpOnly?: boolean;
 }
 
 /**
  * Builds a MongoDB filter for Candidate queries supporting admin views
- * (unassigned pool, assigned pool, specific employee, batch, status, dates, and search).
+ * (unassigned pool, assigned pool, specific employee, batch, status, queues, dates, and search).
  */
 export function buildCandidateFilter(
   params: CandidateFilterInput,
@@ -26,6 +28,7 @@ export function buildCandidateFilter(
   userId: mongoose.Types.ObjectId
 ): Record<string, unknown> {
   const filter: Record<string, unknown> = {};
+  const andConditions: Record<string, unknown>[] = [];
 
   if (role !== "admin") {
     filter.assignedTo = userId;
@@ -42,6 +45,18 @@ export function buildCandidateFilter(
     CANDIDATE_STATUSES.includes(params.status as (typeof CANDIDATE_STATUSES)[number])
   ) {
     filter.status = params.status;
+  } else if (params.queue && params.queue !== "all") {
+    if (params.queue === "untouched") {
+      filter.status = "New";
+    } else if (params.queue === "not_taking") {
+      filter.status = { $in: ["Not Received", "Busy", "Switched Off"] };
+    } else if (params.queue === "follow_ups") {
+      andConditions.push({
+        $or: [{ status: "Call Back" }, { nextFollowUpAt: { $ne: null } }],
+      });
+    } else if (params.queue === "interested") {
+      filter.status = { $in: ["Interested", "File Logged In", "Disbursed"] };
+    }
   }
 
   if (params.monthKey) {
@@ -60,7 +75,35 @@ export function buildCandidateFilter(
     const end = new Date(
       new Date(`${params.dateKey}T23:59:59.999Z`).getTime() - tzOffsetMs
     );
-    filter.createdAt = { $gte: start, $lte: end };
+    andConditions.push({
+      $or: [
+        { createdAt: { $gte: start, $lte: end } },
+        { updatedAt: { $gte: start, $lte: end } },
+      ],
+    });
+  } else if (params.datePreset && params.datePreset !== "all") {
+    const now = new Date();
+    const tzOffsetMs = 330 * 60 * 1000;
+    const shifted = new Date(now.getTime() + tzOffsetMs);
+    const y = shifted.getUTCFullYear();
+    const m = shifted.getUTCMonth();
+    const d = shifted.getUTCDate();
+    const startOfToday = new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - tzOffsetMs);
+    const endOfToday = new Date(Date.UTC(y, m, d, 23, 59, 59, 999) - tzOffsetMs);
+
+    if (params.datePreset === "today") {
+      filter.updatedAt = { $gte: startOfToday, $lte: endOfToday };
+    } else if (params.datePreset === "yesterday") {
+      const s = new Date(startOfToday.getTime() - 24 * 60 * 60 * 1000);
+      const e = new Date(endOfToday.getTime() - 24 * 60 * 60 * 1000);
+      filter.updatedAt = { $gte: s, $lte: e };
+    } else if (params.datePreset === "7d") {
+      const s = new Date(startOfToday.getTime() - 6 * 24 * 60 * 60 * 1000);
+      filter.updatedAt = { $gte: s };
+    } else if (params.datePreset === "month") {
+      const s = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0) - tzOffsetMs);
+      filter.updatedAt = { $gte: s };
+    }
   }
 
   if (params.followUpOnly) {
@@ -73,21 +116,29 @@ export function buildCandidateFilter(
     const isDigitsOnly = /^\d{4,}$/.test(search);
     if (isDigitsOnly) {
       // Prefix-anchored phone query leverages unique { phone: 1 } index on 60k+ docs
-      filter.$or = [
-        { phone: new RegExp(`^${escaped}`) },
-        { phone: new RegExp(escaped) },
-        { alternatePhone: new RegExp(escaped) },
-      ];
+      andConditions.push({
+        $or: [
+          { phone: new RegExp(`^${escaped}`) },
+          { phone: new RegExp(escaped) },
+          { alternatePhone: new RegExp(escaped) },
+        ],
+      });
     } else {
       const regex = new RegExp(escaped, "i");
-      filter.$or = [
-        { name: regex },
-        { phone: regex },
-        { alternatePhone: regex },
-        { email: regex },
-        { city: regex },
-      ];
+      andConditions.push({
+        $or: [
+          { name: regex },
+          { phone: regex },
+          { alternatePhone: regex },
+          { email: regex },
+          { city: regex },
+        ],
+      });
     }
+  }
+
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
   }
 
   return filter;

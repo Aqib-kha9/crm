@@ -13,6 +13,7 @@ import { fail, handleApiError } from "@/lib/api-response";
 const loginSchema = z.object({
   email: z.string().email("Valid email is required"),
   password: z.string().min(1, "Password is required"),
+  rememberMe: z.boolean().optional().default(true),
 });
 
 export async function POST(req: NextRequest) {
@@ -44,12 +45,16 @@ export async function POST(req: NextRequest) {
     user.lastLoginAt = new Date();
     await user.save();
 
-    const token = await signAuthToken({
-      sub: String(user._id),
-      email: user.email,
-      role: user.role,
-      name: user.name,
-    });
+    const remember = parsed.rememberMe !== false;
+    const token = await signAuthToken(
+      {
+        sub: String(user._id),
+        email: user.email,
+        role: user.role,
+        name: user.name,
+      },
+      remember ? "365d" : "30d"
+    );
 
     const userSafe = {
       _id: String(user._id),
@@ -76,7 +81,7 @@ export async function POST(req: NextRequest) {
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: 60 * 60 * 24 * 7, // 7 days
+      maxAge: remember ? 60 * 60 * 24 * 365 : 60 * 60 * 24 * 30,
     });
 
     return res;

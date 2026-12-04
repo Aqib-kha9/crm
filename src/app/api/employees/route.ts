@@ -127,10 +127,21 @@ export async function POST(req: NextRequest) {
       return fail("An account with this email already exists", 409);
     }
 
-    const countAll = await User.countDocuments();
-    const employeeCode =
-      body.employeeCode?.trim().toUpperCase() ||
-      `${body.role === "admin" ? "ADM" : "EMP"}-${String(countAll + 1).padStart(3, "0")}`;
+    const prefix = body.role === "admin" ? "ADM" : "EMP";
+    let employeeCode = body.employeeCode?.trim().toUpperCase();
+    if (!employeeCode) {
+      const samePrefix = await User.find({
+        employeeCode: new RegExp(`^${prefix}-\\d+$`, "i"),
+      })
+        .select("employeeCode")
+        .lean();
+      let maxNum = 0;
+      for (const u of samePrefix) {
+        const n = Number(String(u.employeeCode).split("-")[1] || 0);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+      employeeCode = `${prefix}-${String(maxNum + 1).padStart(3, "0")}`;
+    }
 
     const codeExists = await User.findOne({ employeeCode });
     if (codeExists) {

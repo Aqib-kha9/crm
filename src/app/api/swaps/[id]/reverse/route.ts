@@ -18,20 +18,27 @@ export async function POST(
       return fail("This swap has already been reversed", 400);
     }
 
-    await Promise.all([
-      swap.emp1ToEmp2CandidateIds.length > 0
-        ? Candidate.updateMany(
-            { _id: { $in: swap.emp1ToEmp2CandidateIds } },
-            { $set: { assignedTo: swap.employee1Id } }
-          )
-        : Promise.resolve(),
-      swap.emp2ToEmp1CandidateIds.length > 0
-        ? Candidate.updateMany(
-            { _id: { $in: swap.emp2ToEmp1CandidateIds } },
-            { $set: { assignedTo: swap.employee2Id } }
-          )
-        : Promise.resolve(),
-    ]);
+    const CHUNK_SIZE = 2000;
+    const chunkIds = <T,>(arr: T[]) => {
+      const out: T[][] = [];
+      for (let i = 0; i < arr.length; i += CHUNK_SIZE) {
+        out.push(arr.slice(i, i + CHUNK_SIZE));
+      }
+      return out;
+    };
+
+    for (const chunk of chunkIds(swap.emp1ToEmp2CandidateIds)) {
+      await Candidate.updateMany(
+        { _id: { $in: chunk } },
+        { $set: { assignedTo: swap.employee1Id } }
+      );
+    }
+    for (const chunk of chunkIds(swap.emp2ToEmp1CandidateIds)) {
+      await Candidate.updateMany(
+        { _id: { $in: chunk } },
+        { $set: { assignedTo: swap.employee2Id } }
+      );
+    }
 
     swap.status = "reversed";
     swap.reversedAt = new Date();
@@ -56,8 +63,8 @@ export async function POST(
         transferType: "reassignment" as const,
       })),
     ];
-    if (reverseAudits.length > 0) {
-      await LeadTransfer.insertMany(reverseAudits);
+    for (const auditChunk of chunkIds(reverseAudits)) {
+      await LeadTransfer.insertMany(auditChunk, { ordered: false });
     }
 
     return ok({ reversed: true, swap });

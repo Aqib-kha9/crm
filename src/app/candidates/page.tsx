@@ -147,18 +147,50 @@ export default function CandidatesPage() {
   // Server-side filters & pagination
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
+  const [queueFilter, setQueueFilter] = useState<
+    "all" | "untouched" | "not_taking" | "follow_ups" | "interested"
+  >("all");
   const [statusFilter, setStatusFilter] = useState("");
   const [assignedFilter, setAssignedFilter] = useState("");
   const [batchFilter, setBatchFilter] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
   const [dateFilter, setDateFilter] = useState("");
+  const [datePreset, setDatePreset] = useState("all");
   const [sortBy, setSortBy] = useState("updated");
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+
+  const [queueSummary, setQueueSummary] = useState({
+    all: 0,
+    untouched: 0,
+    notTaking: 0,
+    followUps: 0,
+    interested: 0,
+    calledTotal: 0,
+    workedToday: 0,
+  });
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [jumpPageInput, setJumpPageInput] = useState("");
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
+
+  // Sync URL query params (?assignedTo=...&status=...) on initial load
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const a = sp.get("assignedTo");
+    const s = sp.get("status");
+    const q = sp.get("queue");
+    if (a) setAssignedFilter(a);
+    if (s) setStatusFilter(s);
+    if (
+      q &&
+      ["all", "untouched", "not_taking", "follow_ups", "interested"].includes(q)
+    ) {
+      setQueueFilter(q as typeof queueFilter);
+    }
+  }, []);
 
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [errorBatch, setErrorBatch] = useState<UploadBatchRow | null>(null);
@@ -247,13 +279,22 @@ export default function CandidatesPage() {
         limit: String(pageSize),
         sortBy,
         includeStats: isAdmin ? "true" : "false",
+        includeCounts: "true",
       });
       if (search) qs.set("search", search);
-      if (statusFilter) qs.set("status", statusFilter);
+      if (statusFilter) {
+        qs.set("status", statusFilter);
+      } else if (queueFilter !== "all") {
+        qs.set("queue", queueFilter);
+      }
       if (assignedFilter) qs.set("assignedTo", assignedFilter);
       if (batchFilter) qs.set("uploadBatchId", batchFilter);
       if (monthFilter) qs.set("monthKey", monthFilter);
-      if (dateFilter) qs.set("dateKey", dateFilter);
+      if (dateFilter) {
+        qs.set("dateKey", dateFilter);
+      } else if (datePreset !== "all") {
+        qs.set("datePreset", datePreset);
+      }
 
       const res = await api.get<{
         candidates: CandidateRow[];
@@ -263,6 +304,15 @@ export default function CandidatesPage() {
           totalLeads: number;
           unassignedCount: number;
           assignedCount: number;
+        };
+        queueSummary?: {
+          all: number;
+          untouched: number;
+          notTaking: number;
+          followUps: number;
+          interested: number;
+          calledTotal: number;
+          workedToday: number;
         };
         employeeLeadCounts?: Array<{ employeeId: string; count: number }>;
         batches?: BulkBatchOption[];
@@ -274,6 +324,7 @@ export default function CandidatesPage() {
       setTotalCount(res.pagination.total);
       if (res.employees?.length) setEmployees(res.employees);
       if (res.poolStats) setPoolStats(res.poolStats);
+      if (res.queueSummary) setQueueSummary(res.queueSummary);
       if (res.batches) setBatchOptions(res.batches);
       if (res.employeeLeadCounts) {
         const map: Record<string, number> = {};
@@ -291,11 +342,13 @@ export default function CandidatesPage() {
     sortBy,
     isAdmin,
     search,
+    queueFilter,
     statusFilter,
     assignedFilter,
     batchFilter,
     monthFilter,
     dateFilter,
+    datePreset,
   ]);
 
   const loadBatches = useCallback(async () => {
@@ -337,21 +390,25 @@ export default function CandidatesPage() {
 
   const hasAnyFilter = Boolean(
     search ||
+      queueFilter !== "all" ||
       statusFilter ||
       assignedFilter ||
       batchFilter ||
       monthFilter ||
-      dateFilter
+      dateFilter ||
+      datePreset !== "all"
   );
 
   const resetAllFilters = () => {
     setSearchInput("");
     setSearch("");
+    setQueueFilter("all");
     setStatusFilter("");
     setAssignedFilter("");
     setBatchFilter("");
     setMonthFilter("");
     setDateFilter("");
+    setDatePreset("all");
     setPage(1);
   };
 
@@ -978,34 +1035,105 @@ export default function CandidatesPage() {
 
       {activeTab === "list" ? (
         <>
-          {/* Filter Bar */}
-          <SurfaceCard className="p-4 mb-5 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-              <div className="relative lg:col-span-2">
+          {/* Smart Queue Tabs (2k/day Calling Workflow) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: "All Leads", count: queueSummary.all },
+                  {
+                    id: "untouched",
+                    label: "Pending (New)",
+                    count: queueSummary.untouched,
+                  },
+                  {
+                    id: "not_taking",
+                    label: "Not Taking Calls",
+                    count: queueSummary.notTaking,
+                  },
+                  {
+                    id: "follow_ups",
+                    label: "Callbacks",
+                    count: queueSummary.followUps,
+                  },
+                  {
+                    id: "interested",
+                    label: "Interested / Files",
+                    count: queueSummary.interested,
+                  },
+                ] as const
+              ).map((q) => {
+                const active = !statusFilter && queueFilter === q.id;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter("");
+                      setQueueFilter(q.id);
+                      if (q.id === "untouched") setSortBy("untouched_first");
+                      setPage(1);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold transition cursor-pointer ${
+                      active
+                        ? "bg-[#4C5CE5] text-white shadow-xs"
+                        : "bg-white text-slate-600 hover:bg-[#EEF2FF] shadow-2xs"
+                    }`}
+                  >
+                    <span>{q.label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] tabular-nums ${
+                        active
+                          ? "bg-white/20 text-white"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {q.count.toLocaleString()}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isAdmin && (
+              <div className="px-3.5 py-1.5 rounded-full bg-white shadow-2xs text-xs font-semibold text-slate-600">
+                Called Today:{" "}
+                <strong className="text-emerald-700">
+                  {queueSummary.workedToday.toLocaleString()}
+                </strong>{" "}
+                • Pending:{" "}
+                <strong className="text-[#4C5CE5]">
+                  {queueSummary.untouched.toLocaleString()}
+                </strong>
+              </div>
+            )}
+          </div>
+
+          {/* Clean Primary Filter Bar */}
+          <SurfaceCard className="p-4 mb-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-56">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Search name, mobile number, location..."
-                  className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                  placeholder="Search name, mobile number, city..."
+                  className="w-full pl-10 pr-8 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#4C5CE5]/25 transition"
                 />
+                {searchInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput("");
+                      setSearch("");
+                      setPage(1);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    ×
+                  </button>
+                )}
               </div>
-
-              <select
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
-              >
-                <option value="">All Statuses</option>
-                {STATUS_OPTIONS.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
 
               {isAdmin && (
                 <select
@@ -1014,11 +1142,11 @@ export default function CandidatesPage() {
                     setAssignedFilter(e.target.value);
                     setPage(1);
                   }}
-                  className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-slate-50/70 text-slate-700"
                 >
-                  <option value="">All Assignment States</option>
-                  <option value="unassigned">Unassigned Leads Only</option>
-                  <option value="assigned">Assigned Leads Only</option>
+                  <option value="">All Owners</option>
+                  <option value="unassigned">Unassigned Pool</option>
+                  <option value="assigned">Assigned Only</option>
                   {employees.map((emp) => (
                     <option key={emp._id} value={emp._id}>
                       {emp.name} ({emp.employeeCode})
@@ -1027,25 +1155,22 @@ export default function CandidatesPage() {
                 </select>
               )}
 
-              {isAdmin && (
-                <select
-                  value={batchFilter}
-                  onChange={(e) => {
-                    setBatchFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
-                >
-                  <option value="">All Excel Batches</option>
-                  {batchOptions
-                    .filter((b) => b.insertedCount > 0 || b._id === batchFilter)
-                    .map((b) => (
-                      <option key={b._id} value={b._id}>
-                        {b.batchName} ({b.insertedCount.toLocaleString()})
-                      </option>
-                    ))}
-                </select>
-              )}
+              <select
+                value={datePreset}
+                onChange={(e) => {
+                  setDatePreset(e.target.value);
+                  setDateFilter("");
+                  setMonthFilter("");
+                  setPage(1);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-slate-50/70 text-slate-700"
+              >
+                <option value="all">All Dates</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="month">This Month</option>
+              </select>
 
               <select
                 value={sortBy}
@@ -1053,17 +1178,106 @@ export default function CandidatesPage() {
                   setSortBy(e.target.value);
                   setPage(1);
                 }}
-                className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white"
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-slate-50/70 text-slate-700"
               >
                 <option value="updated">Sort: Recently Updated</option>
-                <option value="newest">Sort: Newest Uploaded</option>
-                <option value="oldest">Sort: Oldest Uploaded</option>
+                <option value="untouched_first">Sort: Untouched First</option>
+                <option value="newest">Sort: Newest Added</option>
+                <option value="oldest">Sort: Oldest Added</option>
+                <option value="most_calls">Sort: Most Calls</option>
                 <option value="name">Sort: Name (A-Z)</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setShowMoreFilters((v) => !v)}
+                className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition ${
+                  showMoreFilters || statusFilter || batchFilter || monthFilter || dateFilter
+                    ? "bg-[#EEF2FF] border-indigo-200 text-[#4C5CE5]"
+                    : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {showMoreFilters ? "Hide Extra Filters" : "More Filters"}
+              </button>
+
+              <button
+                type="button"
+                disabled={candidates.length === 0}
+                onClick={() =>
+                  exportToCsv(
+                    `leads_page_${page}.csv`,
+                    candidates.map((c) => ({
+                      Name: c.name,
+                      Phone: c.phone,
+                      City: c.city || "",
+                      Product: c.productType || "",
+                      ValueINR: c.requestedAmount || 0,
+                      Status: c.status,
+                      AssignedTo: c.assignedTo?.name || "Unassigned",
+                      TotalCalls: c.totalCalls,
+                    }))
+                  )
+                }
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                CSV
+              </button>
+
+              <select
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                title="Rows per page"
+                className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+              >
+                <option value={25}>25 / pg</option>
+                <option value={50}>50 / pg</option>
+                <option value={100}>100 / pg</option>
+                <option value={250}>250 / pg</option>
               </select>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="flex flex-wrap items-center gap-2">
+            {showMoreFilters && (
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2.5">
+                <select
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold bg-slate-50/70"
+                >
+                  <option value="">Exact Status: Any</option>
+                  {STATUS_OPTIONS.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+
+                {isAdmin && (
+                  <select
+                    value={batchFilter}
+                    onChange={(e) => {
+                      setBatchFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold bg-slate-50/70"
+                  >
+                    <option value="">All Excel Batches</option>
+                    {batchOptions
+                      .filter((b) => b.insertedCount > 0 || b._id === batchFilter)
+                      .map((b) => (
+                        <option key={b._id} value={b._id}>
+                          {b.batchName} ({b.insertedCount.toLocaleString()})
+                        </option>
+                      ))}
+                  </select>
+                )}
+
                 <input
                   type="month"
                   title="Filter by Month"
@@ -1072,7 +1286,7 @@ export default function CandidatesPage() {
                     setMonthFilter(e.target.value);
                     setPage(1);
                   }}
-                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50/50 focus:bg-white"
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50/70"
                 />
                 <input
                   type="date"
@@ -1080,39 +1294,13 @@ export default function CandidatesPage() {
                   value={dateFilter}
                   onChange={(e) => {
                     setDateFilter(e.target.value);
+                    setDatePreset("all");
                     setPage(1);
                   }}
-                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50/50 focus:bg-white"
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50/70"
                 />
-                {hasAnyFilter && (
-                  <button
-                    type="button"
-                    onClick={resetAllFilters}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Reset Filters
-                  </button>
-                )}
               </div>
-
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <span>Rows per page:</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setPage(1);
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
-                >
-                  <option value={25}>25</option>
-                  <option value={50}>50</option>
-                  <option value={100}>100</option>
-                  <option value={250}>250</option>
-                </select>
-              </div>
-            </div>
+            )}
           </SurfaceCard>
 
           <SurfaceCard className="overflow-hidden">
@@ -1120,6 +1308,24 @@ export default function CandidatesPage() {
               <div className="px-5 py-2.5 bg-slate-50/90 border-b border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-bold text-slate-500">Active Filters:</span>
+                  {queueFilter !== "all" && !statusFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setQueueFilter("all")}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Queue: {queueFilter} ×
+                    </button>
+                  )}
+                  {datePreset !== "all" && !dateFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setDatePreset("all")}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Period: {datePreset} ×
+                    </button>
+                  )}
                   {search && (
                     <button
                       type="button"
@@ -1185,8 +1391,9 @@ export default function CandidatesPage() {
                 <button
                   type="button"
                   onClick={resetAllFilters}
-                  className="text-xs font-bold text-[#4C5CE5] hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#4C5CE5] hover:underline cursor-pointer"
                 >
+                  <RotateCcw className="w-3 h-3" />
                   Clear All Filters
                 </button>
               </div>

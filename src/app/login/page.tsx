@@ -20,9 +20,19 @@ export default function LoginPage() {
   const { user, refreshAuth, setUser } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(true);
   const [showPwd, setShowPwd] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("crm_remember_email");
+      if (saved) setEmail(saved);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     if (user) {
@@ -37,8 +47,17 @@ export default function LoginPage() {
     try {
       const res = await api.post<{ user: UserProfile; token: string }>(
         "/api/auth/login",
-        { email, password }
+        { email, password, rememberMe }
       );
+      try {
+        if (rememberMe) {
+          localStorage.setItem("crm_remember_email", email.trim());
+        } else {
+          localStorage.removeItem("crm_remember_email");
+        }
+      } catch {
+        // ignore
+      }
       setUser(res.user);
       await refreshAuth();
       router.push("/dashboard");
@@ -189,6 +208,16 @@ export default function LoginPage() {
                   </button>
                 </div>
               </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 rounded accent-[#4C5CE5]"
+                />
+                <span>Remember me (Keep me signed in)</span>
+              </label>
 
               <button
                 type="submit"

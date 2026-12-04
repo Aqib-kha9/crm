@@ -39,6 +39,8 @@ const SORT_MAP: Record<string, Record<string, 1 | -1>> = {
   newest: { createdAt: -1, _id: -1 },
   oldest: { createdAt: 1, _id: 1 },
   updated: { updatedAt: -1, _id: -1 },
+  untouched_first: { totalCalls: 1, updatedAt: -1, _id: -1 },
+  most_calls: { totalCalls: -1, updatedAt: -1, _id: -1 },
   name: { name: 1, _id: 1 },
 };
 
@@ -51,21 +53,27 @@ export async function GET(req: NextRequest) {
     const limit = Math.min(250, Math.max(1, Number(searchParams.get("limit") || 50)));
     const search = (searchParams.get("search") || "").trim();
     const status = searchParams.get("status") || "";
+    const queue = searchParams.get("queue") || "";
     const assignedTo = searchParams.get("assignedTo") || "";
     const monthKey = searchParams.get("monthKey") || "";
     const dateKey = searchParams.get("dateKey") || "";
+    const datePreset = searchParams.get("datePreset") || "";
     const uploadBatchId = searchParams.get("uploadBatchId") || "";
     const followUpOnly = searchParams.get("followUpOnly") === "true";
     const includeStats = searchParams.get("includeStats") === "true";
-    const sortBy = searchParams.get("sortBy") || "updated";
+    const includeCounts = searchParams.get("includeCounts") === "true";
+    const sortBy =
+      searchParams.get("sortBy") || searchParams.get("sort") || "updated";
 
     const filter = buildCandidateFilter(
       {
         search,
         status,
+        queue,
         assignedTo,
         monthKey,
         dateKey,
+        datePreset,
         uploadBatchId,
         followUpOnly,
       },
@@ -73,8 +81,36 @@ export async function GET(req: NextRequest) {
       user._id as mongoose.Types.ObjectId
     );
 
+    // Base scope without queue/status filter for live queue tab counts
+    const baseCountScope = buildCandidateFilter(
+      {
+        assignedTo,
+        monthKey,
+        dateKey,
+        datePreset,
+        uploadBatchId,
+        search,
+      },
+      user.role,
+      user._id as mongoose.Types.ObjectId
+    );
+
     const sortSpec = SORT_MAP[sortBy] || SORT_MAP.updated;
     const skip = (page - 1) * limit;
+
+    const tzOffsetMs = 330 * 60 * 1000;
+    const shifted = new Date(Date.now() + tzOffsetMs);
+    const startOfToday = new Date(
+      Date.UTC(
+        shifted.getUTCFullYear(),
+        shifted.getUTCMonth(),
+        shifted.getUTCDate(),
+        0,
+        0,
+        0,
+        0
+      ) - tzOffsetMs
+    );
 
     const [
       items,
@@ -84,6 +120,8 @@ export async function GET(req: NextRequest) {
       unassignedCount,
       employeeLeadCounts,
       batches,
+      statusAgg,
+      workedTodayCount,
     ] = await Promise.all([
       Candidate.find(filter)
         .populate("assignedTo", "name employeeCode email phone")
@@ -117,6 +155,34 @@ export async function GET(req: NextRequest) {
             .limit(30)
             .lean()
         : Promise.resolve([]),
+      includeStats || includeCounts
+        ? Candidate.aggregate<{
+            _id: string;
+            count: number;
+            withCalls: number;
+            withFollowUp: number;
+          }>([
+            { $match: baseCountScope },
+            {
+              $group: {
+                _id: "$status",
+                count: { $sum: 1 },
+                withCalls: {
+                  $sum: { $cond: [{ $gt: ["$totalCalls", 0] }, 1, 0] },
+                },
+                withFollowUp: {
+                  $sum: { $cond: [{ $ne: ["$nextFollowUpAt", null] }, 1, 0] },
+                },
+              },
+            },
+          ])
+        : Promise.resolve([]),
+      includeStats || includeCounts
+        ? Candidate.countDocuments({
+            ...baseCountScope,
+            lastCalledAt: { $gte: startOfToday },
+          })
+        : Promise.resolve(0),
     ]);
 
     const payload: Record<string, unknown> = {
@@ -129,6 +195,45 @@ export async function GET(req: NextRequest) {
       },
       employees,
     };
+
+    if (includeStats || includeCounts) {
+      let totalInScope = 0;
+      let untouchedCount = 0;
+      let notTakingCount = 0;
+      let followUpCount = 0;
+      let interestedCount = 0;
+      let calledCount = 0;
+      const byStatus: Record<string, number> = {};
+
+      for (const row of statusAgg) {
+        byStatus[row._id] = row.count;
+        totalInScope += row.count;
+        calledCount += row.withCalls;
+        if (row._id === "New") untouchedCount += row.count;
+        if (["Not Received", "Busy", "Switched Off"].includes(row._id)) {
+          notTakingCount += row.count;
+        }
+        if (row._id === "Call Back") {
+          followUpCount += row.count;
+        } else {
+          followUpCount += row.withFollowUp;
+        }
+        if (["Interested", "File Logged In", "Disbursed"].includes(row._id)) {
+          interestedCount += row.count;
+        }
+      }
+
+      payload.queueSummary = {
+        all: totalInScope,
+        untouched: untouchedCount,
+        notTaking: notTakingCount,
+        followUps: followUpCount,
+        interested: interestedCount,
+        calledTotal: calledCount,
+        workedToday: workedTodayCount,
+        byStatus,
+      };
+    }
 
     if (includeStats && user.role === "admin") {
       payload.poolStats = {
@@ -153,7 +258,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { user } = await requireAuth(req);
+    const { user } = await requireAdmin(req);
     const body = createCandidateSchema.parse(await req.json());
 
     const phone = normalizePhone(body.phone);
@@ -171,12 +276,8 @@ export async function POST(req: NextRequest) {
 
     const monthKey = body.monthKey || getLocalDateKey().slice(0, 7);
     let assignedId: mongoose.Types.ObjectId | null = null;
-    if (user.role === "admin") {
-      if (body.assignedTo && mongoose.Types.ObjectId.isValid(body.assignedTo)) {
-        assignedId = new mongoose.Types.ObjectId(body.assignedTo);
-      }
-    } else {
-      assignedId = user._id as mongoose.Types.ObjectId;
+    if (body.assignedTo && mongoose.Types.ObjectId.isValid(body.assignedTo)) {
+      assignedId = new mongoose.Types.ObjectId(body.assignedTo);
     }
 
     const candidate = await Candidate.create({
