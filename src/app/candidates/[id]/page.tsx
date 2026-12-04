@@ -49,6 +49,8 @@ interface DetailData {
   callLogs: Array<{
     _id: string;
     callStatus: string;
+    productType?: string;
+    requestedAmount?: number;
     remarks: string;
     durationSeconds: number;
     callStartedAt: string;
@@ -94,6 +96,8 @@ export default function CandidateDetailPage() {
   const [callForm, setCallForm] = useState({
     callStatus: "Received",
     durationSeconds: "60",
+    productType: "",
+    requestedAmount: "",
     remarks: "",
     followUpDate: "",
   });
@@ -127,10 +131,19 @@ export default function CandidateDetailPage() {
 
   const submitCall = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedVal = Number(
+      String(callForm.requestedAmount || "").replace(/[^0-9.]/g, "")
+    );
     await api.post("/api/calls", {
       candidateId: params.id,
       callStatus: callForm.callStatus,
       durationSeconds: Number(callForm.durationSeconds || 0),
+      ...(callForm.productType.trim()
+        ? { productType: callForm.productType.trim() }
+        : {}),
+      ...(Number.isFinite(parsedVal) && parsedVal > 0
+        ? { requestedAmount: parsedVal }
+        : {}),
       remarks: callForm.remarks,
       followUpDate: callForm.followUpDate
         ? new Date(callForm.followUpDate).toISOString()
@@ -227,7 +240,20 @@ export default function CandidateDetailPage() {
 
             <div className="flex items-center gap-2.5">
               <button
-                onClick={() => setCallOpen(true)}
+                onClick={() => {
+                  setCallForm({
+                    callStatus: "Received",
+                    durationSeconds: "60",
+                    productType: c.productType || "",
+                    requestedAmount:
+                      c.requestedAmount && c.requestedAmount > 0
+                        ? String(c.requestedAmount)
+                        : "",
+                    remarks: "",
+                    followUpDate: "",
+                  });
+                  setCallOpen(true);
+                }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#4C5CE5] hover:bg-[#3f4ed8] text-white text-xs font-semibold shadow-sm shadow-[#4C5CE5]/25 cursor-pointer"
               >
                 <PhoneCall className="w-3.5 h-3.5" />
@@ -413,8 +439,14 @@ export default function CandidateDetailPage() {
                     className="p-4 rounded-2xl bg-[#F8FAFE] flex flex-wrap justify-between gap-3"
                   >
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <StatusBadge status={log.callStatus} />
+                        {(log.productType || (log.requestedAmount || 0) > 0) && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#EEF2FF] text-[#4C5CE5] text-[11px] font-semibold">
+                            {log.productType || "Product"} •{" "}
+                            {formatCurrencyINR(log.requestedAmount || 0)}
+                          </span>
+                        )}
                         <span className="text-xs text-slate-500">
                           Duration: {log.durationSeconds}s • By{" "}
                           {log.employeeId?.name || "Staff"}
@@ -600,6 +632,66 @@ export default function CandidateDetailPage() {
               placeholder="Duration (sec)"
               className="px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
             />
+          </div>
+          <div className="p-3 rounded-2xl bg-[#F8FAFE] border border-slate-200/80 space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Product / Loan Type
+                </label>
+                <input
+                  value={callForm.productType}
+                  onChange={(e) =>
+                    setCallForm({ ...callForm, productType: e.target.value })
+                  }
+                  placeholder="e.g. Personal Loan"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Value / Loan Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={callForm.requestedAmount}
+                  onChange={(e) =>
+                    setCallForm({
+                      ...callForm,
+                      requestedAmount: e.target.value,
+                    })
+                  }
+                  placeholder="e.g. 250000"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                "Personal Loan",
+                "Business Loan",
+                "Home Loan",
+                "Loan Against Property",
+                "Car Loan",
+                "Credit Card",
+              ].map((prod) => (
+                <button
+                  key={prod}
+                  type="button"
+                  onClick={() =>
+                    setCallForm({ ...callForm, productType: prod })
+                  }
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                    callForm.productType === prod
+                      ? "bg-[#4C5CE5] text-white"
+                      : "bg-white border border-slate-200 text-slate-600 hover:bg-[#EEF2FF]"
+                  }`}
+                >
+                  {prod}
+                </button>
+              ))}
+            </div>
           </div>
           <textarea
             rows={3}

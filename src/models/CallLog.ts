@@ -17,6 +17,8 @@ export interface ICallLog extends Document {
   candidateId: mongoose.Types.ObjectId;
   employeeId: mongoose.Types.ObjectId;
   callStatus: CallStatus;
+  productType?: string;
+  requestedAmount?: number;
   remarks: string;
   callStartedAt: Date;
   callEndedAt?: Date | null;
@@ -50,6 +52,8 @@ const CallLogSchema = new Schema<ICallLog>(
       required: true,
       index: true,
     },
+    productType: { type: String, default: "", trim: true },
+    requestedAmount: { type: Number, default: 0, min: 0 },
     remarks: { type: String, default: "", trim: true },
     callStartedAt: { type: Date, default: Date.now, index: true },
     callEndedAt: { type: Date, default: null },

@@ -193,6 +193,8 @@ export default function CandidatesPage() {
   const [callForm, setCallForm] = useState({
     callStatus: "Received",
     durationSeconds: "60",
+    productType: "",
+    requestedAmount: "",
     remarks: "",
     followUpDate: "",
     followUpNotes: "",
@@ -423,10 +425,19 @@ export default function CandidatesPage() {
     if (!callTarget) return;
     setCallError("");
     try {
+      const parsedVal = Number(
+        String(callForm.requestedAmount || "").replace(/[^0-9.]/g, "")
+      );
       await api.post("/api/calls", {
         candidateId: callTarget._id,
         callStatus: callForm.callStatus,
         durationSeconds: Number(callForm.durationSeconds || 0),
+        ...(callForm.productType.trim()
+          ? { productType: callForm.productType.trim() }
+          : {}),
+        ...(Number.isFinite(parsedVal) && parsedVal > 0
+          ? { requestedAmount: parsedVal }
+          : {}),
         remarks: callForm.remarks,
         followUpDate: callForm.followUpDate
           ? new Date(callForm.followUpDate).toISOString()
@@ -1381,10 +1392,16 @@ export default function CandidatesPage() {
                             </a>
                             <button
                               onClick={() => {
+                                setCallError("");
                                 setCallTarget(c);
                                 setCallForm({
                                   callStatus: "Received",
                                   durationSeconds: "60",
+                                  productType: c.productType || "",
+                                  requestedAmount:
+                                    c.requestedAmount && c.requestedAmount > 0
+                                      ? String(c.requestedAmount)
+                                      : "",
                                   remarks: "",
                                   followUpDate: "",
                                   followUpNotes: "",
@@ -1828,6 +1845,66 @@ export default function CandidatesPage() {
                 }
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
               />
+            </div>
+          </div>
+          <div className="p-3 rounded-2xl bg-[#F8FAFE] border border-slate-200/80 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Product / Loan Type
+                </label>
+                <input
+                  value={callForm.productType}
+                  onChange={(e) =>
+                    setCallForm({ ...callForm, productType: e.target.value })
+                  }
+                  placeholder="e.g. Personal Loan"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Value / Loan Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={callForm.requestedAmount}
+                  onChange={(e) =>
+                    setCallForm({
+                      ...callForm,
+                      requestedAmount: e.target.value,
+                    })
+                  }
+                  placeholder="e.g. 250000"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                "Personal Loan",
+                "Business Loan",
+                "Home Loan",
+                "Loan Against Property",
+                "Car Loan",
+                "Credit Card",
+              ].map((prod) => (
+                <button
+                  key={prod}
+                  type="button"
+                  onClick={() =>
+                    setCallForm({ ...callForm, productType: prod })
+                  }
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                    callForm.productType === prod
+                      ? "bg-[#4C5CE5] text-white"
+                      : "bg-white border border-slate-200 text-slate-600 hover:bg-[#EEF2FF]"
+                  }`}
+                >
+                  {prod}
+                </button>
+              ))}
             </div>
           </div>
           <div>

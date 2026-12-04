@@ -9,6 +9,8 @@ import { ok, created, fail, handleApiError } from "@/lib/api-response";
 const createCallSchema = z.object({
   candidateId: z.string().min(1),
   callStatus: z.enum(CALL_STATUSES),
+  productType: z.string().optional(),
+  requestedAmount: z.number().min(0).optional(),
   remarks: z.string().optional(),
   callStartedAt: z.string().optional(),
   callEndedAt: z.string().optional(),
@@ -101,10 +103,21 @@ export async function POST(req: NextRequest) {
     const callEndedAt = body.callEndedAt ? new Date(body.callEndedAt) : null;
     const followUpDate = body.followUpDate ? new Date(body.followUpDate) : null;
 
+    const cleanProductType = body.productType?.trim();
+    const hasAmountUpdate =
+      body.requestedAmount !== undefined &&
+      Number.isFinite(body.requestedAmount) &&
+      (body.requestedAmount > 0 || (candidate.requestedAmount ?? 0) === 0);
+
     const callLog = await CallLog.create({
       candidateId: candidate._id,
       employeeId: user._id,
       callStatus: body.callStatus,
+      productType: cleanProductType || candidate.productType || "",
+      requestedAmount:
+        body.requestedAmount !== undefined && body.requestedAmount > 0
+          ? body.requestedAmount
+          : candidate.requestedAmount || 0,
       remarks: body.remarks?.trim() || "",
       callStartedAt,
       callEndedAt,
@@ -125,6 +138,12 @@ export async function POST(req: NextRequest) {
       candidate.status !== "Disbursed"
     ) {
       candidate.status = body.callStatus as CandidateStatus;
+    }
+    if (cleanProductType) {
+      candidate.productType = cleanProductType;
+    }
+    if (hasAmountUpdate && body.requestedAmount !== undefined) {
+      candidate.requestedAmount = body.requestedAmount;
     }
     candidate.lastCallAt = callStartedAt;
     candidate.lastCallStatus = body.callStatus;
