@@ -21,6 +21,9 @@ import {
   X,
   ChevronDown,
   KeyRound,
+  ShieldCheck,
+  CheckCircle2,
+  XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { Modal } from "@/components/Modal";
@@ -44,6 +47,7 @@ const MAIN_NAV: NavItem[] = [
   { label: "Swap Shift", href: "/swaps", icon: RefreshCw, adminOnly: true },
   { label: "Employees", href: "/employees", icon: UserCog, adminOnly: true },
   { label: "Meeting & Activity", href: "/employees/activity", icon: ClipboardCheck, adminOnly: true },
+  { label: "Login Approvals & Sessions", href: "/sessions", icon: ShieldCheck, adminOnly: true },
   { label: "Reports & Analytics", href: "/reports", icon: BarChart3 },
 ];
 
@@ -72,6 +76,73 @@ export function AppShell({
     top: number;
     left: number;
   } | null>(null);
+  const [pendingSessions, setPendingSessions] = useState<
+    Array<{
+      _id: string;
+      deviceInfo: string;
+      employeeId?: { name: string; employeeCode: string; phone?: string };
+    }>
+  >([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user || user.role !== "admin") return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await api.get<{
+          pendingCount: number;
+          pendingPreview: Array<{
+            _id: string;
+            deviceInfo: string;
+            employeeId?: { name: string; employeeCode: string; phone?: string };
+          }>;
+        }>("/api/sessions?countOnly=true");
+        if (!active) return;
+        setPendingCount(res.pendingCount || 0);
+        setPendingSessions(res.pendingPreview || []);
+      } catch {
+        // ignore transient poll failures
+      }
+    };
+    poll();
+    const timer = setInterval(poll, 8000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [user]);
+
+  const handleGlobalSessionAction = async (
+    id: string,
+    action: "approve" | "reject"
+  ) => {
+    setQuickBusyId(id);
+    try {
+      await api.patch(`/api/sessions/${id}`, { action });
+      setPendingSessions((prev) => prev.filter((p) => p._id !== id));
+      setPendingCount((c) => Math.max(0, c - 1));
+    } catch {
+      // Re-sync pending list if request was already cancelled/processed elsewhere
+      try {
+        const res = await api.get<{
+          pendingCount: number;
+          pendingPreview: Array<{
+            _id: string;
+            deviceInfo: string;
+            employeeId?: { name: string; employeeCode: string; phone?: string };
+          }>;
+        }>("/api/sessions?countOnly=true");
+        setPendingCount(res.pendingCount || 0);
+        setPendingSessions(res.pendingPreview || []);
+      } catch {
+        // ignore
+      }
+    } finally {
+      setQuickBusyId(null);
+    }
+  };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,13 +229,18 @@ export function AppShell({
                   });
                 }}
                 onMouseLeave={() => setNavTooltip(null)}
-                className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all ${
+                className={`relative w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all ${
                   active
                     ? "bg-[#4C5CE5] text-white shadow-md shadow-[#4C5CE5]/30"
                     : "text-slate-500 hover:bg-[#EEF2FF] hover:text-[#4C5CE5]"
                 }`}
               >
                 <Icon className="w-[18px] h-[18px]" />
+                {item.href === "/sessions" && pendingCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center shadow">
+                    {pendingCount}
+                  </span>
+                )}
               </Link>
             );
           })}
@@ -401,6 +477,60 @@ export function AppShell({
             </div>
           </div>
         </header>
+
+        {user.role === "admin" &&
+          pendingCount > 0 &&
+          pathname !== "/sessions" &&
+          pendingSessions[0] && (
+            <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-ping shrink-0" />
+                <div>
+                  <p className="font-bold text-amber-950">
+                    Mobile Login Request ({pendingCount} pending):{" "}
+                    {pendingSessions[0].employeeId?.name} (
+                    {pendingSessions[0].employeeId?.employeeCode})
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    {pendingSessions[0].deviceInfo}
+                    {pendingSessions[0].employeeId?.phone
+                      ? ` • ${pendingSessions[0].employeeId.phone}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={quickBusyId === pendingSessions[0]._id}
+                  onClick={() =>
+                    handleGlobalSessionAction(pendingSessions[0]._id, "approve")
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  disabled={quickBusyId === pendingSessions[0]._id}
+                  onClick={() =>
+                    handleGlobalSessionAction(pendingSessions[0]._id, "reject")
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold cursor-pointer"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  Reject
+                </button>
+                <Link
+                  href="/sessions"
+                  className="px-3 py-1.5 rounded-xl bg-white border border-amber-200 text-amber-900 hover:bg-amber-100 text-xs font-bold"
+                >
+                  View All →
+                </Link>
+              </div>
+            </div>
+          )}
 
         <main className="flex-1 min-w-0 pb-6">{children}</main>
       </div>

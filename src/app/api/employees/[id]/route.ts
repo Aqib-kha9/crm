@@ -4,6 +4,7 @@ import { requireAdmin, hashPassword } from "@/lib/auth";
 import { User } from "@/models/User";
 import { SystemSettings } from "@/models/SystemSettings";
 import { Candidate } from "@/models/Candidate";
+import { EmployeeSession } from "@/models/EmployeeSession";
 import { ok, fail, handleApiError, normalizePhone } from "@/lib/api-response";
 
 const updateSchema = z.object({
@@ -105,6 +106,39 @@ export async function PATCH(
     ).select("-passwordHash");
 
     if (!updated) return fail("Employee not found", 404);
+
+    // If employee is deactivated, immediately terminate active & pending mobile sessions
+    if (body.isActive === false && existingTarget.role !== "admin") {
+      const now = new Date();
+      const activeSessions = await EmployeeSession.find({
+        employeeId: updated._id,
+        status: "active",
+      });
+      for (const s of activeSessions) {
+        const start = s.approvedAt || s.requestedAt || now;
+        s.status = "force_logged_out";
+        s.loggedOutAt = now;
+        s.loggedOutBy = currentAdmin._id;
+        s.logoutReason = "Account deactivated by administrator";
+        s.durationSeconds = Math.max(
+          0,
+          Math.round((now.getTime() - start.getTime()) / 1000)
+        );
+        await s.save();
+      }
+      await EmployeeSession.updateMany(
+        { employeeId: updated._id, status: "pending" },
+        {
+          $set: {
+            status: "rejected",
+            rejectedAt: now,
+            rejectedBy: currentAdmin._id,
+            rejectionReason: "Account deactivated by administrator",
+          },
+        }
+      );
+    }
+
     return ok(updated);
   } catch (err) {
     return handleApiError(err);
@@ -137,6 +171,7 @@ export async function DELETE(
       { assignedTo: target._id },
       { $set: { assignedTo: null } }
     );
+    await EmployeeSession.deleteMany({ employeeId: target._id });
     await User.findByIdAndDelete(id);
 
     return ok({

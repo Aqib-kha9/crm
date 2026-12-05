@@ -3,6 +3,7 @@ import { SignJWT, jwtVerify } from "jose";
 import bcrypt from "bcryptjs";
 import { connectDB } from "@/lib/mongodb";
 import { User, IUser } from "@/models/User";
+import { EmployeeSession } from "@/models/EmployeeSession";
 
 export const AUTH_COOKIE_NAME = "crm_auth_token";
 
@@ -11,6 +12,7 @@ export interface JwtPayload {
   email: string;
   role: "admin" | "employee";
   name: string;
+  sid?: string;
 }
 
 function getSecretKey(): Uint8Array {
@@ -38,6 +40,7 @@ export async function signAuthToken(
     email: payload.email,
     role: payload.role,
     name: payload.name,
+    ...(payload.sid ? { sid: payload.sid } : {}),
   })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.sub)
@@ -57,6 +60,7 @@ export async function verifyAuthToken(token: string): Promise<JwtPayload | null>
       email: String(payload.email),
       role: payload.role === "admin" ? "admin" : "employee",
       name: String(payload.name ?? ""),
+      sid: payload.sid ? String(payload.sid) : undefined,
     };
   } catch {
     return null;
@@ -108,6 +112,26 @@ export async function requireAuth(
       "Your account has been deactivated by the administrator",
       403
     );
+  }
+
+  // Enforce active server-side session when token is bound to an EmployeeSession (sid)
+  if (payload.sid) {
+    const session = await EmployeeSession.findById(payload.sid)
+      .select("status logoutReason")
+      .lean();
+    if (!session || session.status !== "active") {
+      const msg =
+        session?.status === "force_logged_out"
+          ? session.logoutReason ||
+            "You were logged out by the administrator. Please request login again."
+          : "Your login session has ended. Please sign in again.";
+      throw new AuthError(msg, 401);
+    }
+    // Lightweight throttled heartbeat update (no await needed to keep requests fast)
+    EmployeeSession.updateOne(
+      { _id: payload.sid },
+      { $set: { lastActiveAt: new Date() } }
+    ).catch(() => {});
   }
 
   return { user, tokenPayload: payload };

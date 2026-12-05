@@ -27,6 +27,12 @@ const COLOR_MAP: Record<string, string> = {
   reversed: "bg-[#FDECEC] text-[#D93025]",
   partial: "bg-[#FFF4E0] text-[#B06000]",
   failed: "bg-[#FDECEC] text-[#D93025]",
+  pending: "bg-[#FFF4E0] text-[#B06000]",
+  active: "bg-[#E6F7EA] text-[#1E8E3E]",
+  rejected: "bg-[#FDECEC] text-[#D93025]",
+  logged_out: "bg-[#F1F3F7] text-[#5F697D]",
+  force_logged_out: "bg-[#FFEFE6] text-[#C54B12]",
+  expired: "bg-[#F1F3F7] text-[#64748B]",
 };
 
 export function StatusBadge({ status }: { status?: string }) {
